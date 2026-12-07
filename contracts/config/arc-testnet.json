@@ -1,5 +1,6 @@
 {
   "chainId": 5042002,
   "paymentToken": "0x3600000000000000000000000000000000000000",
-  "evaluatorThreshold": 1
+  "evaluatorThreshold": 1,
+  "rotationDelay": 600
 }
