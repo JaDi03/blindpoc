@@ -1,0 +1,7 @@
+[global]
+# keep the solver within the machine's memory and time budget
+solver-threads = 2
+solver-max-memory = 1024
+solver-timeout-assertion = "120s"
+loop = 4
+function = "check_"

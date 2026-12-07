@@ -3,7 +3,14 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["**/node_modules/**", "**/dist/**", "**/.next/**", "contracts/**"],
+    ignores: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/.next/**",
+      "contracts/**",
+      ".context/**",
+      ".agents/**",
+    ],
   },
   eslint.configs.recommended,
   tseslint.configs.strictTypeChecked,
