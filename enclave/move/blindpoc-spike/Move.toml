@@ -1,0 +1,6 @@
+[package]
+name = "blindpoc_spike"
+edition = "2024"
+
+[dependencies]
+enclave = { local = "../enclave" }

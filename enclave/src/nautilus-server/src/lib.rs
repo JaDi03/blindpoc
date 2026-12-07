@@ -21,6 +21,10 @@ mod apps {
     #[cfg(feature = "seal-example")]
     #[path = "seal-example/mod.rs"]
     pub mod seal_example;
+
+    #[cfg(feature = "blindpoc-spike")]
+    #[path = "blindpoc-spike/mod.rs"]
+    pub mod blindpoc_spike;
 }
 
 pub mod app {
@@ -32,6 +36,9 @@ pub mod app {
 
     #[cfg(feature = "seal-example")]
     pub use crate::apps::seal_example::*;
+
+    #[cfg(feature = "blindpoc-spike")]
+    pub use crate::apps::blindpoc_spike::*;
 }
 
 pub mod common;
@@ -40,6 +47,9 @@ pub mod common;
 pub struct AppState {
     /// Ephemeral keypair on boot
     pub eph_kp: Ed25519KeyPair,
+    /// Ephemeral secp256k1 keypair for EVM identity and signing spike
+    #[cfg(feature = "blindpoc-spike")]
+    pub evm_kp: fastcrypto::secp256k1::Secp256k1KeyPair,
     /// API key when querying api.weatherapi.com
     pub api_key: String,
 }
