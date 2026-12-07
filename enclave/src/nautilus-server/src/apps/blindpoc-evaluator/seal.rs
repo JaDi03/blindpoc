@@ -158,16 +158,14 @@ pub fn enclave_sui_address(sui_kp_bytes: &[u8; 32]) -> Address {
     wallet.public_key().derive_address()
 }
 
+#[allow(clippy::manual_is_multiple_of)]
 pub fn decode_hex_bounded(
     input: &str,
     max_bytes: usize,
     label: &str,
 ) -> Result<Vec<u8>, EnclaveError> {
     let clean = input.strip_prefix("0x").unwrap_or(input);
-    if clean.is_empty()
-        || !clean.len().is_multiple_of(2)
-        || !clean.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if clean.is_empty() || clean.len() % 2 != 0 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(EnclaveError::GenericError(format!(
             "{label} must be non-empty even hex"
         )));

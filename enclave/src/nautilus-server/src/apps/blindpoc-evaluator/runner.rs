@@ -178,11 +178,12 @@ fn is_valid_account_name(name: &str) -> bool {
         .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
+#[allow(clippy::manual_is_multiple_of)]
 fn parse_hex_bytes(s: &str, max_bytes: usize, label: &str) -> Result<Bytes, RunnerError> {
     let hex_part = s
         .strip_prefix("0x")
         .ok_or_else(|| RunnerError(format!("{label} must be 0x-prefixed hex")))?;
-    if !hex_part.len().is_multiple_of(2) || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex_part.len() % 2 != 0 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(RunnerError(format!("{label} must be even-length hex")));
     }
     if hex_part.len() / 2 > max_bytes {
@@ -609,7 +610,7 @@ pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
             phase: StepPhase::Setup,
             caller: step.caller.clone(),
             ok: res.is_success(),
-            gas_used: res.gas().total_gas_spent(),
+            gas_used: res.gas().spent(),
         });
     }
 
@@ -641,7 +642,7 @@ pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
             phase: StepPhase::Poc,
             caller: step.caller.clone(),
             ok: res.is_success(),
-            gas_used: res.gas().total_gas_spent(),
+            gas_used: res.gas().spent(),
         });
     }
 
