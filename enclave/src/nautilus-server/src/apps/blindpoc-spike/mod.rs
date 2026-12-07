@@ -95,7 +95,9 @@ pub async fn sign_evm(
 
     let prefixed = eip191_prefixed_message(&message);
     let digest = Keccak256::digest(&prefixed);
-    let sig = state.evm_kp.sign_recoverable_with_hash::<Keccak256>(&prefixed);
+    let sig = state
+        .evm_kp
+        .sign_recoverable_with_hash::<Keccak256>(&prefixed);
 
     let mut sig_bytes = [0u8; 65];
     sig_bytes.copy_from_slice(sig.as_ref());
@@ -247,6 +249,9 @@ mod test {
         let unknown_field = serde_json::from_str::<ProcessDataRequest<SignEvmRequest>>(
             r#"{"payload":{"message":"hi","extra":1}}"#,
         );
-        assert!(unknown_field.is_err(), "unknown JSON field must be rejected");
+        assert!(
+            unknown_field.is_err(),
+            "unknown JSON field must be rejected"
+        );
     }
 }
