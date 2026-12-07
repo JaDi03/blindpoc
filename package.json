@@ -10,7 +10,7 @@
     "lint": "eslint . && forge fmt --check --root contracts",
     "typecheck": "pnpm -r typecheck",
     "build": "forge build --root contracts && pnpm -r build",
-    "test": "forge test --root contracts"
+    "test": "forge test --root contracts && pnpm -r test"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
