@@ -17,6 +17,7 @@ contract FormalChecks is Test {
     address internal constant CLIENT = address(0xC11E);
     address internal constant PROVIDER = address(0xB0B);
     address internal constant EVALUATOR = address(0xE7A1);
+    address internal constant ADMIN = address(0xAD01);
 
     function setUp() public {
         usdc = new MockUSDC();
@@ -101,7 +102,12 @@ contract FormalChecks is Test {
         signers[0] = address(0x5101);
         signers[1] = address(0x5102);
         signers[2] = address(0x5103);
-        BlindEvaluator evaluator = new BlindEvaluator(escrow, signers, 2);
+        address[] memory payouts = new address[](3);
+        payouts[0] = address(0x6101);
+        payouts[1] = address(0x6102);
+        payouts[2] = address(0x6103);
+        BlindEvaluator evaluator =
+            new BlindEvaluator(escrow, signers, payouts, 2, ADMIN, 10 minutes);
 
         uint256 budget = 1_000_000;
         usdc.mint(CLIENT, budget);
@@ -136,14 +142,17 @@ contract FormalChecks is Test {
         vm.assume(maxWinners > 0 && maxWinners <= 3);
         address[] memory signers = new address[](1);
         signers[0] = EVALUATOR;
-        BlindEvaluator evaluator = new BlindEvaluator(escrow, signers, 1);
-        BountyPool pool = new BountyPool(escrow, address(evaluator));
+        address[] memory payouts = new address[](1);
+        payouts[0] = address(0x6101);
+        BlindEvaluator evaluator =
+            new BlindEvaluator(escrow, signers, payouts, 1, ADMIN, 10 minutes);
+        BountyPool pool = new BountyPool(escrow, evaluator);
         uint256 payout = 1_000_000;
         usdc.mint(CLIENT, payout * maxWinners);
         vm.startPrank(CLIENT);
         usdc.approve(address(pool), type(uint256).max);
         uint256 poolId = pool.createPool(
-            keccak256("spec"), "", payout, maxWinners, block.timestamp + 1 days, 1 hours, 0
+            keccak256("spec"), "", payout, maxWinners, block.timestamp + 1 days, 1 hours, 0, 0, 0
         );
         vm.stopPrank();
 
@@ -156,5 +165,100 @@ contract FormalChecks is Test {
         }
         assertEq(opened, maxWinners);
         assertEq(usdc.balanceOf(address(escrow)), payout * maxWinners);
+    }
+
+    function _threeSigners() internal pure returns (address[] memory signers) {
+        signers = new address[](3);
+        signers[0] = address(0x5101);
+        signers[1] = address(0x5102);
+        signers[2] = address(0x5103);
+    }
+
+    function _threePayouts() internal pure returns (address[] memory payouts) {
+        payouts = new address[](3);
+        payouts[0] = address(0x6101);
+        payouts[1] = address(0x6102);
+        payouts[2] = address(0x6103);
+    }
+
+    /// Evaluation fee split across majority voters sums exactly to `fee`, for pass and reject.
+    function check_feeSplitExact(uint64 fee) public {
+        vm.assume(fee > 0);
+        _verifyFeeSplit(fee, true);
+        _verifyFeeSplit(fee, false);
+    }
+
+    function _verifyFeeSplit(uint64 fee, bool pass) internal {
+        BlindEvaluator evaluator =
+            new BlindEvaluator(escrow, _threeSigners(), _threePayouts(), 2, ADMIN, 10 minutes);
+        BountyPool pool = new BountyPool(escrow, evaluator);
+
+        uint256 poolId;
+        {
+            uint256 payout = 1_000_000;
+            usdc.mint(CLIENT, payout + fee);
+            vm.startPrank(CLIENT);
+            usdc.approve(address(pool), type(uint256).max);
+            poolId = pool.createPool(
+                keccak256("spec"), "", payout, 1, block.timestamp + 1 days, 1 hours, fee, fee, fee
+            );
+            vm.stopPrank();
+        }
+
+        usdc.mint(PROVIDER, fee);
+        vm.startPrank(PROVIDER);
+        usdc.approve(address(pool), fee);
+        uint256 jobId = pool.open(poolId);
+        escrow.submit(jobId, bytes32(uint256(1)), "");
+        vm.stopPrank();
+
+        vm.prank(address(0x5101));
+        evaluator.vote(jobId, !pass, bytes32(uint256(2)));
+        vm.prank(address(0x5102));
+        evaluator.vote(jobId, pass, bytes32(uint256(3)));
+        vm.prank(address(0x5103));
+        evaluator.vote(jobId, pass, bytes32(uint256(3)));
+        pool.release(jobId);
+
+        assertEq(pool.claimable(address(0x6101)), 0);
+        assertEq(pool.claimable(address(0x6102)) + pool.claimable(address(0x6103)), fee);
+    }
+
+    /// Rotating a signer slot after it voted never allows a second vote in that slot on the same job.
+    function check_rotationNeverAllowsDoubleVotePerSlot(bool p1, bool p2, bytes32 h1, bytes32 h2)
+        public
+    {
+        vm.assume(h1 != bytes32(0) && h2 != bytes32(0));
+        BlindEvaluator evaluator =
+            new BlindEvaluator(escrow, _threeSigners(), _threePayouts(), 2, ADMIN, 10 minutes);
+
+        usdc.mint(CLIENT, 1_000_000);
+        vm.startPrank(CLIENT);
+        usdc.approve(address(escrow), 1_000_000);
+        uint256 jobId = escrow.createJob(
+            PROVIDER, address(evaluator), block.timestamp + 1 days, "", address(0)
+        );
+        escrow.setBudget(jobId, 1_000_000, "");
+        escrow.fund(jobId, 1_000_000, "");
+        vm.stopPrank();
+        vm.prank(PROVIDER);
+        escrow.submit(jobId, bytes32(uint256(1)), "");
+
+        vm.prank(address(0x5101));
+        evaluator.vote(jobId, p1, h1);
+
+        address replacement = address(0x5199);
+        vm.prank(ADMIN);
+        evaluator.proposeRotation(
+            address(0x5101), replacement, address(0x6199), bytes32(uint256(9))
+        );
+        vm.warp(block.timestamp + 10 minutes);
+        evaluator.applyRotation();
+
+        vm.prank(replacement);
+        try evaluator.vote(jobId, p2, h2) {
+            assertTrue(false);
+        } catch {}
+        assertEq(evaluator.settledKey(jobId), bytes32(0));
     }
 }
