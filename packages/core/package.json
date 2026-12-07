@@ -1,0 +1,20 @@
+{
+  "name": "@blindpoc/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@arcadiasystems/morse-sdk": "0.12.0",
+    "@ethereumjs/evm": "10.1.3",
+    "@mysten/seal": "1.5.4",
+    "@mysten/sui": "2.39.1",
+    "@mysten/walrus": "1.2.39",
+    "viem": "2.58.10"
+  }
+}
