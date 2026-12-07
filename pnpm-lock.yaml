@@ -29,7 +29,16 @@ importers:
       '@arcadiasystems/morse-sdk':
         specifier: 0.12.0
         version: 0.12.0(@mysten/seal@1.5.4(@mysten/sui@2.39.1(typescript@6.0.3)))(@mysten/sui@2.39.1(typescript@6.0.3))(@mysten/walrus@1.2.39(@mysten/sui@2.39.1(typescript@6.0.3)))
+      '@ethereumjs/common':
+        specifier: 10.1.3
+        version: 10.1.3
       '@ethereumjs/evm':
+        specifier: 10.1.3
+        version: 10.1.3
+      '@ethereumjs/statemanager':
+        specifier: 10.1.3
+        version: 10.1.3
+      '@ethereumjs/util':
         specifier: 10.1.3
         version: 10.1.3
       '@mysten/seal':
