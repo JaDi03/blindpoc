@@ -310,10 +310,10 @@ impl ArcRpcClient for HttpArcRpcClient {
                 .json(&payload)
                 .send()
                 .await
-                .map_err(|_| EnclaveError::GenericError("Arc RPC request failed".to_string()))?;
+                .map_err(|_| EnclaveError::UpstreamError("Arc RPC request failed".to_string()))?;
 
             if !response.status().is_success() {
-                return Err(EnclaveError::GenericError(
+                return Err(EnclaveError::UpstreamError(
                     "Arc RPC request failed".to_string(),
                 ));
             }
@@ -321,17 +321,17 @@ impl ArcRpcClient for HttpArcRpcClient {
             let body = response
                 .bytes()
                 .await
-                .map_err(|_| EnclaveError::GenericError("Arc RPC request failed".to_string()))?;
+                .map_err(|_| EnclaveError::UpstreamError("Arc RPC request failed".to_string()))?;
             if body.len() > MAX_ARC_RPC_RESPONSE_BYTES {
-                return Err(EnclaveError::GenericError(
+                return Err(EnclaveError::UpstreamError(
                     "Invalid Arc RPC response".to_string(),
                 ));
             }
 
             let rpc_json: Value = serde_json::from_slice(&body)
-                .map_err(|_| EnclaveError::GenericError("Invalid Arc RPC response".to_string()))?;
+                .map_err(|_| EnclaveError::UpstreamError("Invalid Arc RPC response".to_string()))?;
             if rpc_json.get("error").is_some_and(|v| !v.is_null()) {
-                return Err(EnclaveError::GenericError(
+                return Err(EnclaveError::UpstreamError(
                     "Invalid Arc RPC response".to_string(),
                 ));
             }
@@ -340,20 +340,20 @@ impl ArcRpcClient for HttpArcRpcClient {
                 .and_then(Value::as_str)
                 .and_then(|s| s.strip_prefix("0x"))
                 .ok_or_else(|| {
-                    EnclaveError::GenericError("Invalid Arc RPC response".to_string())
+                    EnclaveError::UpstreamError("Invalid Arc RPC response".to_string())
                 })?;
 
             if result_hex.len() % 2 != 0
                 || result_hex.len() / 2 > MAX_ARC_RPC_RESPONSE_BYTES
                 || !result_hex.bytes().all(|b| b.is_ascii_hexdigit())
             {
-                return Err(EnclaveError::GenericError(
+                return Err(EnclaveError::UpstreamError(
                     "Invalid Arc RPC response".to_string(),
                 ));
             }
 
             let raw = Hex::decode(result_hex)
-                .map_err(|_| EnclaveError::GenericError("Invalid Arc RPC response".to_string()))?;
+                .map_err(|_| EnclaveError::UpstreamError("Invalid Arc RPC response".to_string()))?;
             decode_get_job_output(&raw)
         })
     }

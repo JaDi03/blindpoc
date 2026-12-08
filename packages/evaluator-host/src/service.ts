@@ -17,6 +17,7 @@ import {
   EnclaveNetworkError,
   EnclaveRejectedError,
 } from "./enclave-client.ts";
+import { HandoverSponsorError, type HandoverSponsor } from "./handover.ts";
 import { type HostLogger } from "./logger.ts";
 import {
   SealNetworkError,
@@ -40,6 +41,8 @@ export interface HostServiceDeps {
   readonly pocSource: PocSource;
   readonly specWalrusReader: Pick<WalrusReadAdapter, "readBlob">;
   readonly logger: HostLogger;
+  /** Pays and co-signs the client's access after payment; without it no handover is attempted. */
+  readonly handoverSponsor?: HandoverSponsor;
   readonly estimatedTxCostWei?: bigint;
   readonly sleep?: (ms: number) => Promise<void>;
 }
@@ -65,6 +68,7 @@ export class EvaluatorHostService {
   readonly pocSource: PocSource;
   readonly specWalrusReader: Pick<WalrusReadAdapter, "readBlob">;
   readonly logger: HostLogger;
+  readonly handoverSponsor: HandoverSponsor | undefined;
   readonly spendGuard: DailySpendGuard;
   readonly estimatedTxCostWei: bigint;
   readonly sleep: (ms: number) => Promise<void>;
@@ -86,6 +90,7 @@ export class EvaluatorHostService {
     this.pocSource = deps.pocSource;
     this.specWalrusReader = deps.specWalrusReader;
     this.logger = deps.logger;
+    this.handoverSponsor = deps.handoverSponsor;
     this.spendGuard = new DailySpendGuard(deps.config.host.maxDailySpendWei);
     this.estimatedTxCostWei = deps.estimatedTxCostWei ?? DEFAULT_ESTIMATED_TX_WEI;
     this.sleep =
@@ -195,8 +200,19 @@ export class EvaluatorHostService {
       // Process in ascending jobId order so earliest job claims a fileId first (A-01).
       const sortedJobIds = [...candidateJobIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       for (const jobId of sortedJobIds) {
-        await this.processJob(jobId, state);
+        try {
+          await this.processJob(jobId, state);
+        } catch (err) {
+          // one failing job must not hold back the others or the handovers of paid jobs
+          this.logger.warn({
+            event: "job_processing_failed",
+            jobId: jobId.toString(),
+            errorCode: err instanceof Error ? err.name : "UnknownError",
+            message: err instanceof Error ? err.message : "job processing error",
+          });
+        }
       }
+      await this.processHandovers(state);
 
       if (latestBlock >= lastScanned) {
         state.lastScannedBlock = latestBlock.toString();
@@ -353,6 +369,15 @@ export class EvaluatorHostService {
 
     if (!alreadyVoted) {
       let pending = state.pendingVotes[jobKey];
+      const currentSigner = this.enclaveIdentity.enclaveEvmAddress.toLowerCase();
+      if (pending !== undefined && pending.signer?.toLowerCase() !== currentSigner) {
+        // a vote signed by a rotated-out enclave can never land, so the PoC is evaluated again
+        Reflect.deleteProperty(state.pendingVotes, jobKey);
+        Reflect.deleteProperty(state.usedFileIds, pending.fileId);
+        await this.persistState(state);
+        this.logger.warn({ event: "stale_pending_vote_discarded", jobId: jobKey, fileId: pending.fileId });
+        pending = undefined;
+      }
       if (pending === undefined) {
         const evaluated = await this.evaluateJobOnEnclave(jobId, entry.poolId, job.description, job.deliverable, state);
         if (evaluated === null) return;
@@ -540,6 +565,7 @@ export class EvaluatorHostService {
             verdictHash: evalRes.verdictHash,
           },
           signature: evalRes.signature,
+          signer: this.enclaveIdentity.enclaveEvmAddress,
         };
         state.usedFileIds[candidate.fileId] = jobKey;
         state.pendingVotes[jobKey] = pendingVote;
@@ -587,6 +613,105 @@ export class EvaluatorHostService {
     }
 
     return null;
+  }
+
+  /** Gives the pool owner access to each paid PoC once, through the enclave's `/handover`. */
+  private async processHandovers(state: HostState): Promise<void> {
+    const sponsor = this.handoverSponsor;
+    if (sponsor === undefined) return;
+    for (const [jobKey, record] of Object.entries(state.completedJobs)) {
+      if (
+        !record.pass ||
+        !record.released ||
+        record.handoverDigest !== undefined ||
+        record.handoverError !== undefined
+      ) {
+        continue;
+      }
+      try {
+        const boxId = state.jobBoxIds[jobKey];
+        if (boxId === undefined) {
+          throw new EnclaveRejectedError("no PocBox recorded for the paid job");
+        }
+        const digest = await this.handOverJob(BigInt(jobKey), boxId, sponsor);
+        state.completedJobs[jobKey] = { ...record, handoverDigest: digest };
+        await this.persistState(state);
+        this.logger.info({ event: "handover_submitted", jobId: jobKey, fileId: boxId, txHash: digest });
+      } catch (err) {
+        const permanent =
+          err instanceof EnclaveRejectedError ||
+          (err instanceof HandoverSponsorError && err.permanent);
+        const message = err instanceof Error ? err.message : "handover error";
+        if (!permanent) {
+          this.logger.warn({ event: "handover_retry_later", jobId: jobKey, message });
+          continue;
+        }
+        state.completedJobs[jobKey] = { ...record, handoverError: message };
+        await this.persistState(state);
+        this.logger.warn({ event: "handover_failed", jobId: jobKey, message });
+      }
+    }
+  }
+
+  private async handOverJob(jobId: bigint, boxId: string, sponsor: HandoverSponsor): Promise<string> {
+    const enclaveSuiAddress = this.enclaveIdentity.enclaveSuiAddress;
+    const job = await this.arcRead.getJob(jobId);
+    if (job.status !== JobStatus.Completed) {
+      throw new EnclaveRejectedError("job is not Completed on Arc");
+    }
+    const entry = await this.arcRead.getEntry(jobId);
+    const parsedDesc = parseDescription(job.description);
+    const specJson = await this.resolvePoolSpecJson(entry.poolId, parsedDesc.specHash);
+    // the box was already used for the verdict, so it is looked up again without the used-box filter
+    const [candidate] = await this.pocSource.findCandidatesForJob({
+      jobId,
+      boxId,
+      enclaveSuiAddress,
+      usedFileIds: {},
+    });
+    if (candidate === undefined) {
+      throw new EnclaveRejectedError("PocBox of the paid job was not found");
+    }
+
+    // gas first: a Seal session is only opened when the handover can be paid for
+    const gas = await sponsor.prepareGas();
+    const initRes = await this.callWithNetworkRetry(() =>
+      this.enclaveClient.initSealFetch(
+        {
+          fileId: candidate.fileId,
+          initialSharedVersion: candidate.initialSharedVersion,
+          sealId: candidate.sealId,
+        },
+        enclaveSuiAddress,
+      ),
+    );
+    const sealResponses = await fetchKeysWithRetry(this.sealFetcher, initRes.encodedRequest, {
+      clockSkewRetryDelayMs: this.config.host.clockSkewRetryDelayMs,
+      sleep: this.sleep,
+    });
+    const res = await this.enclaveClient.handover(
+      {
+        jobId: jobId.toString(),
+        description: job.description,
+        specJson,
+        fileId: candidate.fileId,
+        initialSharedVersion: candidate.initialSharedVersion,
+        sealRequestId: initRes.requestId,
+        encryptedPoc: candidate.encryptedPocHex,
+        sealResponses,
+        gasSponsor: gas.gasSponsor,
+        gasObjects: gas.gasObjects,
+        gasPrice: gas.gasPrice,
+        gasBudget: gas.gasBudget,
+        expirationEpoch: gas.expirationEpoch,
+      },
+      enclaveSuiAddress,
+    );
+    return sponsor.cosignAndExecute(res.txBytes, res.enclaveSignature, {
+      enclaveSuiAddress,
+      pocBoxPackageId: this.config.sui.pocBoxPackageId,
+      gas,
+    });
   }
 
   private async callWithNetworkRetry<T>(fn: () => Promise<T>): Promise<T> {

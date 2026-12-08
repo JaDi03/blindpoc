@@ -577,39 +577,58 @@ async fn test_seal_init_fetch_and_local_encrypt_binding() {
 
 #[tokio::test]
 async fn test_seal_session_cap_64() {
+    use axum::response::IntoResponse;
+
     let state = test_state();
     let sessions = tokio::sync::RwLock::new(std::collections::HashMap::new());
-    let file_id = "0x1111111111111111111111111111111111111111111111111111111111111111";
-    let valid_seal_id = format!("0x{}0102", "11".repeat(32));
+    // the seal id of each PocBox starts with that box's object id
+    let request = |i: usize| InitSealFetchRequest {
+        file_id: format!("0x{i:064x}"),
+        initial_shared_version: 1,
+        seal_id: format!("0x{i:064x}0102"),
+    };
 
-    for _ in 0..seal::MAX_PENDING_SESSIONS {
-        seal::init_seal_fetch_with_sessions(
-            &state.sui_kp_bytes,
-            &sessions,
-            InitSealFetchRequest {
-                file_id: file_id.to_string(),
-                initial_shared_version: 1,
-                seal_id: valid_seal_id.clone(),
-            },
-        )
-        .await
-        .expect("session within cap must succeed");
+    for i in 1..=seal::MAX_PENDING_SESSIONS {
+        seal::init_seal_fetch_with_sessions(&state.sui_kp_bytes, &sessions, request(i))
+            .await
+            .expect("session within cap must succeed");
     }
 
     let overflow = seal::init_seal_fetch_with_sessions(
         &state.sui_kp_bytes,
         &sessions,
-        InitSealFetchRequest {
-            file_id: file_id.to_string(),
-            initial_shared_version: 1,
-            seal_id: valid_seal_id,
-        },
+        request(seal::MAX_PENDING_SESSIONS + 1),
     )
-    .await;
-    assert!(
-        overflow.is_err(),
-        "65th concurrent session must be rejected"
+    .await
+    .expect_err("65th concurrent PocBox must be refused");
+    assert!(matches!(overflow, EnclaveError::UpstreamError(_)));
+    assert_eq!(
+        overflow.into_response().status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn test_seal_session_retry_replaces_same_box() {
+    let state = test_state();
+    let sessions = tokio::sync::RwLock::new(std::collections::HashMap::new());
+    let request = || InitSealFetchRequest {
+        file_id: "0x1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+        initial_shared_version: 1,
+        seal_id: format!("0x{}0102", "11".repeat(32)),
+    };
+
+    let first = seal::init_seal_fetch_with_sessions(&state.sui_kp_bytes, &sessions, request())
+        .await
+        .expect("first attempt");
+    for _ in 0..seal::MAX_PENDING_SESSIONS {
+        seal::init_seal_fetch_with_sessions(&state.sui_kp_bytes, &sessions, request())
+            .await
+            .expect("a retry for the same PocBox never fills the cap");
+    }
+    let guard = sessions.read().await;
+    assert_eq!(guard.len(), 1);
+    assert!(!guard.contains_key(&first.request_id));
 }
 
 #[test]
@@ -1140,6 +1159,7 @@ fn handover_test_fixture() -> (
         }],
         gas_price: 1_000,
         gas_budget: 10_000_000,
+        expiration_epoch: 1_234,
     };
 
     let job = arc::OnchainJob {
@@ -1214,6 +1234,10 @@ async fn test_handover_happy_path_and_tx_verification() {
     assert_eq!(tx.gas_payment.price, 1_000);
     assert_eq!(tx.gas_payment.budget, 10_000_000);
     assert_eq!(tx.gas_payment.objects.len(), 1);
+    assert_eq!(
+        tx.expiration,
+        sui_sdk_types::TransactionExpiration::Epoch(1_234)
+    );
 
     match &tx.kind {
         sui_sdk_types::TransactionKind::ProgrammableTransaction(ptb) => {
@@ -1642,7 +1666,7 @@ async fn test_handover_rejects_all_what_if_attacks() {
 }
 
 #[tokio::test]
-async fn test_http_handover_route_rejects_unknown_fields_and_unconfigured_evaluator() {
+async fn test_http_handover_route_rejects_unknown_fields_and_invalid_request() {
     let state = test_state();
     let app = build_evaluator_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1674,6 +1698,7 @@ async fn test_http_handover_route_rejects_unknown_fields_and_unconfigured_evalua
             "gasObjects": [],
             "gasPrice": 1000,
             "gasBudget": 1000000,
+            "expirationEpoch": 1,
             "extra": 1
         }))
         .send()
@@ -1684,7 +1709,7 @@ async fn test_http_handover_route_rejects_unknown_fields_and_unconfigured_evalua
         reqwest::StatusCode::UNPROCESSABLE_ENTITY
     );
 
-    // Placeholder zero BlindEvaluator address in arc_config.yaml rejected with 400
+    // A request that fails handover validation is rejected with 400 before any Arc or Seal call
     let unconfigured_res = client
         .post(format!("{base}/handover"))
         .json(&serde_json::json!({
@@ -1703,7 +1728,8 @@ async fn test_http_handover_route_rejects_unknown_fields_and_unconfigured_evalua
                 "digest": sui_sdk_types::Digest::new([0x11; 32]).to_string()
             }],
             "gasPrice": 1000,
-            "gasBudget": 1000000
+            "gasBudget": 1000000,
+            "expirationEpoch": 1
         }))
         .send()
         .await
@@ -1724,4 +1750,25 @@ async fn test_live_arc_testnet_get_job_1() {
         .expect("live getJob(1) on Arc Testnet must succeed");
     assert_eq!(job.id, U256::from(1u64));
     assert!(!job.description.is_empty());
+}
+
+#[tokio::test]
+async fn test_arc_rpc_transport_failure_is_retryable_503() {
+    use arc::ArcRpcClient;
+    use axum::response::IntoResponse;
+
+    // Nothing listens on https://localhost here, so the request fails in transport.
+    let client = arc::HttpArcRpcClient::new("localhost").expect("valid host");
+    let err = client
+        .get_job([0u8; 20], U256::from(1u64))
+        .await
+        .expect_err("unreachable RPC must fail");
+    assert!(matches!(err, EnclaveError::UpstreamError(_)));
+    assert_eq!(
+        err.into_response().status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let rejected = EnclaveError::GenericError("rejected".to_string()).into_response();
+    assert_eq!(rejected.status(), axum::http::StatusCode::BAD_REQUEST);
 }

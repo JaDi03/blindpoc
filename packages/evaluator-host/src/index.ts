@@ -34,6 +34,19 @@ export {
 } from "./service.ts";
 
 export {
+  HANDOVER_GAS_BUDGET,
+  SPONSOR_COIN_TOP_UP,
+  HandoverSponsorError,
+  SuiGasSponsor,
+  assertExpectedHandoverTx,
+  type ExpectedHandoverTx,
+  type GasObjectRef,
+  type HandoverSponsor,
+  type PreparedGas,
+  type SponsorSuiClientLike,
+} from "./handover.ts";
+
+export {
   DailySpendGuard,
   DailySpendLimitError,
 } from "./spend-guard.ts";

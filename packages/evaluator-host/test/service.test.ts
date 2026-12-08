@@ -45,6 +45,10 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   DailySpendLimitError,
+  HandoverSponsorError,
+  type ExpectedHandoverTx,
+  type HandoverSponsor,
+  type PreparedGas,
   EnclaveHttpClient,
   EvaluatorHostService,
   SealClockSkewError,
@@ -95,7 +99,11 @@ interface FakeEnclaveBehavior {
   tamperVerdictHash?: boolean;
   tamperJobId?: string;
   forceHttpStatus?: number;
+  handoverHttpStatus?: number;
 }
+
+const HANDOVER_TX_B64 = "aGFuZG92ZXItdHg=";
+const HANDOVER_SIG_B64 = "ZW5jbGF2ZS1zaWc=";
 
 async function startFakeEnclave(
   behavior: FakeEnclaveBehavior,
@@ -104,10 +112,12 @@ async function startFakeEnclave(
   readonly url: string;
   readonly initCalls: { count: number };
   readonly evalCalls: { count: number };
+  readonly handoverBodies: Record<string, unknown>[];
   close(): Promise<void>;
 }> {
   const initCalls = { count: 0 };
   const evalCalls = { count: 0 };
+  const handoverBodies: Record<string, unknown>[] = [];
   const activeKey = behavior.signingKey ?? generatePrivateKey();
   const signer = privateKeyToAccount(activeKey);
 
@@ -129,6 +139,27 @@ async function startFakeEnclave(
               requestId: `req-${String(initCalls.count)}`,
               encodedRequest: ENCODED_REQUEST_HEX,
               enclaveSuiAddress: ENCLAVE_SUI,
+            }),
+          );
+          return;
+        }
+        if (req.method === "POST" && req.url === "/handover") {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          handoverBodies.push(body);
+          if (behavior.handoverHttpStatus !== undefined) {
+            res.writeHead(behavior.handoverHttpStatus, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Job is not Completed" }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              txBytes: HANDOVER_TX_B64,
+              enclaveSignature: HANDOVER_SIG_B64,
+              transactionDigest: "HandoverDigest111111111111111111111111111111",
+              enclaveSuiAddress: ENCLAVE_SUI,
+              clientSuiAddress: CLIENT_SUI,
+              fileId: body.fileId,
             }),
           );
           return;
@@ -215,6 +246,7 @@ async function startFakeEnclave(
     url: `http://127.0.0.1:${String(addr.port)}`,
     initCalls,
     evalCalls,
+    handoverBodies,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => {
@@ -919,6 +951,7 @@ void describe("EvaluatorHostService", () => {
           verdictHash: ser.verdictHash,
         },
         signature: sig,
+        signer: evmAddr,
       };
       await saveHostState(statePathC, persisted);
 
@@ -966,6 +999,53 @@ void describe("EvaluatorHostService", () => {
       assert.equal(enclave.evalCalls.count, 0);
       assert.deepEqual(chainStateC.voteTxCalls, [{ jobId: 7n, pass: true }]);
       assert.deepEqual(chainStateC.releaseTxCalls, [7n]);
+
+      // Scenario D: the pending vote was signed by an enclave that was rotated out -> evaluated again
+      const statePathD = await makeTempStateFile();
+      const cfgD = makeConfig(statePathD, enclave.url);
+      const persistedD = await loadHostState(statePathD, 0n);
+      const oldSigner = privateKeyToAccount(generatePrivateKey()).address.toLowerCase() as Hex;
+      persistedD.activeJobIds.push("7");
+      persistedD.jobBoxIds["7"] = FILE_ID_1;
+      persistedD.usedFileIds[FILE_ID_1] = "7";
+      persistedD.pendingVotes["7"] = { ...persisted.pendingVotes["7"], signer: oldSigner };
+      await saveHostState(statePathD, persistedD);
+      const jobC = chainStateC.jobs.get("7");
+      assert.ok(jobC);
+      const chainStateD: MockChainState = {
+        ...chainStateC,
+        jobs: new Map([["7", { ...jobC, status: JobStatus.Submitted }]]),
+        entries: new Map([["7", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false }]]),
+        votedJobs: new Set(),
+        voteTxCalls: [],
+        releaseTxCalls: [],
+        logRanges: [],
+      };
+      const arcD = makeMockArc(chainStateD, cfgD.arc);
+      const usedFileIdsSeen: Record<string, string>[] = [];
+      const svcD = new EvaluatorHostService({
+        config: cfgD,
+        enclaveIdentity: makeIdentity(evmAddr),
+        arcRead: arcD.arcRead,
+        arcWrite: arcD.arcWrite,
+        enclaveClient: new EnclaveHttpClient(cfgD.host.enclaveBaseUrl, 5000),
+        sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+        pocSource: {
+          findCandidatesForJob: async (q) => {
+            usedFileIdsSeen.push({ ...q.usedFileIds });
+            return Promise.resolve([]);
+          },
+        },
+        specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+        logger,
+        sleep: async () => Promise.resolve(),
+      });
+      await svcD.pollOnce();
+      assert.deepEqual(chainStateD.voteTxCalls, []);
+      assert.equal(usedFileIdsSeen.length, 1);
+      assert.equal(usedFileIdsSeen[0]?.[FILE_ID_1], undefined);
+      const afterD = await loadHostState(statePathD, 0n);
+      assert.equal(afterD.pendingVotes["7"], undefined);
     } finally {
       await enclave.close();
     }
@@ -1192,7 +1272,7 @@ void describe("EvaluatorHostService", () => {
         logRanges: [],
       };
       const { arcRead, arcWrite } = makeMockArc(chainState, cfg.arc);
-      const { logger } = makeCapturedLogger();
+      const { logger, lines } = makeCapturedLogger();
       const pocSource: PocSource = {
         async findCandidatesForJob({ usedFileIds }) {
           await Promise.resolve();
@@ -1317,8 +1397,12 @@ void describe("EvaluatorHostService", () => {
         logger,
         sleep: async () => Promise.resolve(),
       });
-      await assert.rejects(() => capSvc.pollOnce(), DailySpendLimitError);
+      // the capped job is logged and skipped; the poll itself goes on to the other jobs
+      await capSvc.pollOnce();
       assert.equal(capChain.voteTxCalls.length, 0);
+      assert.ok(
+        lines.some((l) => l.includes('"job_processing_failed"') && l.includes(DailySpendLimitError.name)),
+      );
     } finally {
       await enclave.close();
     }
@@ -1531,6 +1615,238 @@ void describe("EvaluatorHostService", () => {
 
       const rebuiltState = await loadHostState(statePath, cfg.host.arcStartBlock);
       assert.equal(rebuiltState.usedFileIds[FILE_ID_1], "1");
+    } finally {
+      await enclave.close();
+    }
+  });
+});
+
+function makeHandoverChain(): MockChainState {
+  return {
+    latestBlock: 150n,
+    poolSpecUri: formatWalrusSpecUri(BLOB_ID),
+    jobs: new Map([
+      [
+        "7",
+        {
+          id: 7n,
+          client: POOL_ADDR,
+          provider: WHITEHAT_ADDR,
+          evaluator: EVALUATOR_ADDR,
+          description: formatDescription(1n, BUILT_SPEC.specHash),
+          budget: 1_000_000n,
+          expiredAt: 9_999_999n,
+          status: JobStatus.Submitted,
+          hook: "0x0000000000000000000000000000000000000000",
+          deliverable: BUILT_POC.deliverable,
+          fundedAt: 100n,
+        },
+      ],
+    ]),
+    entries: new Map([["7", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false }]]),
+    votedJobs: new Set(),
+    voteTxCalls: [],
+    releaseTxCalls: [],
+    logRanges: [],
+  };
+}
+
+const SPONSOR_SUI = `0x${"5a".repeat(32)}`;
+const SPONSOR_GAS: PreparedGas = {
+  gasSponsor: SPONSOR_SUI,
+  gasObjects: [{ objectId: `0x${"9a".repeat(32)}`, version: 7, digest: "11111111111111111111111111111111" }],
+  gasPrice: 1000,
+  gasBudget: 50_000_000,
+  expirationEpoch: 901,
+};
+
+interface FakeSponsor extends HandoverSponsor {
+  readonly cosignCalls: { txBytes: string; signature: string; expected: ExpectedHandoverTx }[];
+  failPrepareTimes: number;
+}
+
+function makeFakeSponsor(): FakeSponsor {
+  const sponsor: FakeSponsor = {
+    address: SPONSOR_SUI,
+    cosignCalls: [],
+    failPrepareTimes: 0,
+    async prepareGas() {
+      await Promise.resolve();
+      if (sponsor.failPrepareTimes > 0) {
+        sponsor.failPrepareTimes -= 1;
+        throw new HandoverSponsorError("gas sponsor balance is below the handover gas budget", false);
+      }
+      return SPONSOR_GAS;
+    },
+    async cosignAndExecute(txBytes, signature, expected) {
+      await Promise.resolve();
+      sponsor.cosignCalls.push({ txBytes, signature, expected });
+      return "SuiHandoverDigest";
+    },
+  };
+  return sponsor;
+}
+
+async function makeHandoverService(
+  behavior: FakeEnclaveBehavior,
+  sponsor: HandoverSponsor | undefined,
+) {
+  const key = generatePrivateKey();
+  const evmAddr = privateKeyToAccount(key).address.toLowerCase() as Hex;
+  const enclave = await startFakeEnclave({ ...behavior, signingKey: key }, evmAddr);
+  const statePath = await makeTempStateFile();
+  const cfg = makeConfig(statePath, enclave.url);
+  const chainState = makeHandoverChain();
+  const { arcRead, arcWrite } = makeMockArc(chainState, cfg.arc);
+  const { logger, lines } = makeCapturedLogger();
+  const svc = new EvaluatorHostService({
+    config: cfg,
+    enclaveIdentity: makeIdentity(evmAddr),
+    arcRead,
+    arcWrite,
+    enclaveClient: new EnclaveHttpClient(cfg.host.enclaveBaseUrl, 5000),
+    sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+    pocSource: {
+      findCandidatesForJob: async () =>
+        Promise.resolve([
+          { fileId: FILE_ID_1, initialSharedVersion: 123, sealId: SEAL_ID_1, encryptedPocHex: ENCRYPTED_POC_HEX },
+        ]),
+    },
+    specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+    logger,
+    ...(sponsor === undefined ? {} : { handoverSponsor: sponsor }),
+    sleep: async () => Promise.resolve(),
+  });
+  return { svc, enclave, chainState, statePath, cfg, lines };
+}
+
+void describe("EvaluatorHostService handover after payment", () => {
+  void it("hands the paid PoC over once, with the sponsor's gas, and records the Sui digest", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, chainState, statePath, cfg, lines } = await makeHandoverService({ pass: true }, sponsor);
+    try {
+      await svc.pollOnce();
+      assert.deepEqual(chainState.releaseTxCalls, [7n]);
+      assert.equal(enclave.handoverBodies.length, 1);
+      const body = enclave.handoverBodies[0];
+      assert.equal(body?.jobId, "7");
+      assert.equal(body.fileId, FILE_ID_1);
+      assert.equal(body.specJson, BUILT_SPEC.specJson);
+      assert.equal(body.gasSponsor, SPONSOR_SUI);
+      assert.deepEqual(body.gasObjects, SPONSOR_GAS.gasObjects);
+      assert.equal(body.gasBudget, SPONSOR_GAS.gasBudget);
+      assert.equal(body.expirationEpoch, SPONSOR_GAS.expirationEpoch);
+      assert.equal(sponsor.cosignCalls.length, 1);
+      assert.equal(sponsor.cosignCalls[0]?.txBytes, HANDOVER_TX_B64);
+      assert.equal(sponsor.cosignCalls[0].signature, HANDOVER_SIG_B64);
+      assert.equal(sponsor.cosignCalls[0].expected.enclaveSuiAddress, ENCLAVE_SUI);
+      assert.equal(sponsor.cosignCalls[0].expected.pocBoxPackageId, cfg.sui.pocBoxPackageId);
+
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverDigest, "SuiHandoverDigest");
+      assert.ok(lines.some((l) => l.includes("handover_submitted")));
+
+      await svc.pollOnce();
+      assert.equal(enclave.handoverBodies.length, 1);
+      assert.equal(sponsor.cosignCalls.length, 1);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("never hands over a rejected PoC", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, chainState } = await makeHandoverService({ pass: false }, sponsor);
+    try {
+      await svc.pollOnce();
+      await svc.pollOnce();
+      assert.deepEqual(chainState.releaseTxCalls, [7n]);
+      assert.equal(enclave.handoverBodies.length, 0);
+      assert.equal(sponsor.cosignCalls.length, 0);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("records an enclave refusal once and does not retry it", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, statePath, cfg } = await makeHandoverService(
+      { pass: true, handoverHttpStatus: 400 },
+      sponsor,
+    );
+    try {
+      await svc.pollOnce();
+      await svc.pollOnce();
+      assert.equal(enclave.handoverBodies.length, 1);
+      assert.equal(sponsor.cosignCalls.length, 0);
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.match(saved.completedJobs["7"]?.handoverError ?? "", /Enclave HTTP 400/);
+      assert.equal(saved.completedJobs["7"]?.handoverDigest, undefined);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("retries a handover the enclave could not finish because a dependency failed", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, statePath, cfg, lines } = await makeHandoverService(
+      { pass: true, handoverHttpStatus: 503 },
+      sponsor,
+    );
+    try {
+      await svc.pollOnce();
+      await svc.pollOnce();
+      assert.ok(enclave.handoverBodies.length >= 2);
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverError, undefined);
+      assert.ok(lines.some((l) => l.includes("handover_retry_later")));
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("still hands over a paid job when another job fails in the same poll", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, chainState, statePath, cfg, lines } = await makeHandoverService({ pass: true }, sponsor);
+    // job 8 has a pool entry but no escrow job, so processing it throws
+    chainState.entries.set("8", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false });
+    try {
+      await svc.pollOnce();
+      assert.ok(lines.some((l) => l.includes('"job_processing_failed"') && l.includes('"jobId":"8"')));
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverDigest, "SuiHandoverDigest");
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("retries a handover that failed for lack of sponsor gas", async () => {
+    const sponsor = makeFakeSponsor();
+    sponsor.failPrepareTimes = 1;
+    const { svc, enclave, statePath, cfg } = await makeHandoverService({ pass: true }, sponsor);
+    try {
+      await svc.pollOnce();
+      let saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverError, undefined);
+      assert.equal(sponsor.cosignCalls.length, 0);
+      // only the evaluation opened a Seal session: none is opened while there is no gas for the handover
+      assert.equal(enclave.initCalls.count, 1);
+
+      await svc.pollOnce();
+      saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverDigest, "SuiHandoverDigest");
+      assert.equal(enclave.initCalls.count, 2);
+      assert.equal(enclave.handoverBodies.length, 1);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("does not attempt a handover without a sponsor", async () => {
+    const { svc, enclave } = await makeHandoverService({ pass: true }, undefined);
+    try {
+      await svc.pollOnce();
+      assert.equal(enclave.handoverBodies.length, 0);
     } finally {
       await enclave.close();
     }

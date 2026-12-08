@@ -1,0 +1,147 @@
+# Operations
+
+How to run the BlindPoC evaluator (Nitro Enclave plus host service) on AWS, recover it after a
+restart, and shut it down. Every command assumes a fresh clone of this repository.
+
+## What runs where
+
+| Piece | Where | Notes |
+|---|---|---|
+| `BlindEvaluator`, `BountyPool` | Arc Testnet | deployed with `contracts/script/Deploy.s.sol` |
+| Enclave (`blindpoc-evaluator`) | Nitro Enclave on one EC2 instance | listens only on the instance's `127.0.0.1:3000` |
+| Host service | same EC2 instance, systemd | `packages/evaluator-host`, no open ports |
+| Enclave identity | Sui Testnet | `EnclaveConfig` (PCRs), `Enclave`, `AttestedEvmIdentity` |
+
+The enclave's keys exist only in its memory. **Every enclave start produces a new identity**: it
+must be registered on Sui and rotated in as the signer on Arc before it can vote.
+
+## 1. Launch the instance
+
+Requirements on your machine: AWS CLI v2, `yq`, an AWS profile with EC2 rights.
+
+```bash
+cd enclave
+export AWS_PROFILE=<profile> REGION=us-east-2 INSTANCE_TYPE=m6a.xlarge VOLUME_SIZE=50
+export AMI_ID=$(aws ssm get-parameter --region "$REGION" \
+  --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+  --query Parameter.Value --output text)
+export KEY_PAIR=<ec2-key-pair-name> OPERATOR_CIDR=<your-public-ip>/32 EC2_INSTANCE_NAME=blindpoc-evaluator
+echo n | bash configure_enclave.sh blindpoc-evaluator
+```
+
+Only port 22 is opened, and only to `OPERATOR_CIDR`. The script rewrites
+`src/nautilus-server/run.sh` and `expose_enclave.sh` for the Arc RPC endpoint; those files are
+measured into the PCRs, so commit them before building.
+
+## 2. Build and start the enclave (on the instance)
+
+Copy the repository at the commit you want to measure (for example with `git bundle`), then:
+
+```bash
+cd blindpoc/enclave
+sg docker -c "make ENCLAVE_APP=blindpoc-evaluator"   # about 10 minutes; writes out/nitro.pcrs
+cat out/nitro.pcrs
+sudo nitro-cli run-enclave --cpu-count 2 --memory 512M --eif-path out/nitro.eif
+sudo nitro-cli describe-enclaves                     # State RUNNING, Flags NONE
+sudo setsid nohup bash expose_enclave.sh > ~/expose.log 2>&1 < /dev/null &
+curl -s http://127.0.0.1:3000/health_check
+```
+
+`expose_enclave.sh` needs `sudo` because `nitro-cli describe-enclaves` must read its log file.
+In `/health_check`, `"rpc.testnet.arc.io": false` only means the RPC answers `404` to a plain
+`GET`; it is not a connectivity failure.
+
+If the enclave stops right after starting, rerun it with `--debug-mode --attach-console` to read
+the console (debug mode zeroes the PCRs, so never register a debug enclave).
+
+## 3. Register the enclave on Sui and rotate it in on Arc
+
+With the Sui CLI on the account that owns the `Cap` of the `EnclaveConfig`, and an SSH tunnel to
+the instance (`ssh -L 13000:127.0.0.1:3000 ec2-user@<instance>`):
+
+```bash
+cd enclave
+sui client call --function update_pcrs --module enclave --package $ENCLAVE_PACKAGE_ID \
+  --type-args "$APP_PACKAGE_ID::blindpoc_spike::BLINDPOC_SPIKE" \
+  --args $ENCLAVE_CONFIG_OBJECT_ID $CAP_OBJECT_ID 0x$PCR0 0x$PCR1 0x$PCR2 --gas-budget 50000000
+bash register_enclave.sh $ENCLAVE_PACKAGE_ID $APP_PACKAGE_ID $ENCLAVE_CONFIG_OBJECT_ID \
+  http://127.0.0.1:13000 blindpoc_spike BLINDPOC_SPIKE          # prints the new Enclave object id
+curl -s -X POST -H 'content-type: application/json' -d '{"payload":{}}' \
+  http://127.0.0.1:13000/process_data                           # signature, timestamp_ms, evm_address
+bash verify_evm_identity.sh $APP_PACKAGE_ID blindpoc_spike BLINDPOC_SPIKE <enclave_id> \
+  <signature> <timestamp_ms> <evm_address>                      # prints the Sui digest
+```
+
+`update_pcrs` is needed only when the PCRs changed. Then, from the admin wallet on Arc (the
+`attestationDigest` is the base58 Sui digest of `verify_evm_identity`, decoded to 32 bytes hex):
+
+```bash
+cast send $BLIND_EVALUATOR_ADDRESS "proposeRotation(address,address,address,bytes32)" \
+  <current_signer> <enclave_evm_address> <payout_address> <attestation_digest_hex> \
+  --rpc-url $ARC_RPC_URL --account <keystore>
+# wait rotationDelay (600 s); anyone may apply it
+cast send $BLIND_EVALUATOR_ADDRESS "applyRotation()" --rpc-url $ARC_RPC_URL --account <keystore>
+```
+
+Update `SUI_ENCLAVE_ID` and, if they changed, `ENCLAVE_PCR0..2` in the host's env file.
+
+## 4. Run the host service (on the instance)
+
+```bash
+sudo dnf install -y nodejs24 nodejs24-npm && sudo npm-24 install -g pnpm@11.2.2
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source ~/.cargo/env
+cargo install --locked -j 2 --git https://github.com/MystenLabs/seal \
+  --rev 489e79e2da89e1adbb5899dce9fda495b8faea60 seal-cli
+cd ~/blindpoc && pnpm install --frozen-lockfile
+pnpm --filter @blindpoc/core build && pnpm --filter @blindpoc/evaluator-host build
+```
+
+Create `/home/ec2-user/blindpoc-host.env` (mode `600`) from the variables in `.env.example`:
+the deployed addresses, the Sui enclave ids and PCRs, `ARC_RELAYER_PRIVATE_KEY` (pays Arc gas
+for votes and releases), `SUI_GAS_SPONSOR_SECRET_KEY` (pays Sui gas for the client's access;
+never the enclave's key), `ENCLAVE_URL=http://127.0.0.1:3000`,
+`SEAL_CLI_PATH=/home/ec2-user/.cargo/bin/seal-cli` and `ARC_START_BLOCK` (the deployment block).
+
+```bash
+sudo cp packages/evaluator-host/deploy/blindpoc-evaluator-host.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now blindpoc-evaluator-host
+journalctl -u blindpoc-evaluator-host -f      # expect host_started, then vote_submitted, entry_released, handover_submitted
+```
+
+The host refuses to start if the local enclave's key differs from the `Enclave` object on Sui.
+
+Build the host and the EIF from the same commit: after pulling a new commit, rebuild the EIF
+(section 2) before restarting the host, because the two speak the same request format.
+
+A job that gets no vote before it expires pays the whitehat nothing, so keep the host down for
+less time than the shortest open job has left.
+
+Gas is paid from `Coin<SUI>` objects. When the sponsor's SUI sits in its address balance, the
+host turns 0.2 SUI of it into a coin before the handover. If the whole balance is too low, the
+log repeats `handover_retry_later` until the sponsor is funded.
+
+## 5. After an enclave restart
+
+A restarted enclave has a new identity and the old one can no longer sign. Do sections 2 (start
+and expose only, no rebuild) and 3 (no `update_pcrs`), then restart the host:
+`sudo systemctl restart blindpoc-evaluator-host`.
+
+Restart only when no paid job is waiting for its handover (every `pass` and `released` job in the
+host state has a `handoverDigest`). A PocBox only accepts `add_client` from the enclave that was
+registered when it was created, so a handover pending across a restart cannot be completed.
+
+## 6. Shut everything down
+
+```bash
+sudo systemctl disable --now blindpoc-evaluator-host      # on the instance
+sudo nitro-cli terminate-enclave --all
+aws ec2 terminate-instances --region us-east-2 --instance-ids <instance-id>
+aws ec2 wait instance-terminated --region us-east-2 --instance-ids <instance-id>
+aws ec2 describe-instances --region us-east-2 \
+  --filters Name=instance-state-name,Values=pending,running,stopping,stopped \
+  --query 'Reservations[].Instances[].InstanceId'          # expect []
+aws ec2 describe-volumes --region us-east-2 --query 'Volumes[].VolumeId'   # expect []
+aws ec2 delete-key-pair --region us-east-2 --key-name <ec2-key-pair-name>
+```
+
+The security group `blindpoc-enclave-sg` costs nothing and can be reused by the next launch.

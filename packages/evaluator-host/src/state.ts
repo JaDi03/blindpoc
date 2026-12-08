@@ -12,12 +12,18 @@ export interface PendingVoteRecord {
     readonly verdictHash: Hex;
   };
   readonly signature: Hex;
+  /** EVM address of the enclave that signed; a vote signed by an older enclave is evaluated again. */
+  readonly signer?: Hex;
 }
 
 export interface CompletedJobRecord {
   readonly verdictHash: Hex;
   readonly pass: boolean;
   readonly released: boolean;
+  /** Sui digest of `poc_box::add_client` once the client was given access. */
+  readonly handoverDigest?: string;
+  /** Why the handover was refused or failed on chain; it is not retried. */
+  readonly handoverError?: string;
 }
 
 export interface DailySpendRecord {
@@ -120,6 +126,7 @@ export async function loadHostState(
         pendingVotes[jobId] = {
           fileId: val.fileId,
           signature: val.signature as Hex,
+          ...(typeof val.signer === "string" ? { signer: val.signer as Hex } : {}),
           verdict: {
             jobId: val.verdict.jobId,
             deliverable: val.verdict.deliverable as Hex,
@@ -145,6 +152,8 @@ export async function loadHostState(
           verdictHash: val.verdictHash as Hex,
           pass: val.pass,
           released: val.released,
+          ...(typeof val.handoverDigest === "string" ? { handoverDigest: val.handoverDigest } : {}),
+          ...(typeof val.handoverError === "string" ? { handoverError: val.handoverError } : {}),
         };
       }
     }

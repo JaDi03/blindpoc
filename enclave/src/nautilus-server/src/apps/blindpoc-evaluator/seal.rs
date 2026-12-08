@@ -302,9 +302,10 @@ pub async fn init_seal_fetch_with_sessions(
     let request_id = Uuid::new_v4().to_string();
     {
         let mut sessions = sessions_lock.write().await;
-        sessions.retain(|_, s| s.created_at.elapsed() <= SESSION_TTL);
+        // one pending session per PocBox: a retry replaces the attempt it follows
+        sessions.retain(|_, s| s.created_at.elapsed() <= SESSION_TTL && s.file_id != file_id);
         if sessions.len() >= MAX_PENDING_SESSIONS {
-            return Err(EnclaveError::GenericError(
+            return Err(EnclaveError::UpstreamError(
                 "Too many pending Seal fetch sessions".to_string(),
             ));
         }

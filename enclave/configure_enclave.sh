@@ -60,6 +60,10 @@ export AWS_DEFAULT_REGION="$REGION"
 # The default AMI for us-east-1. Change this if your region is different.
 AMI_ID="${AMI_ID:-ami-085ad6ae776d8f09c}"
 
+# Instance type (x86_64, Nitro Enclaves, at least 4 vCPU) and root volume size in GiB.
+INSTANCE_TYPE="${INSTANCE_TYPE:-m5.xlarge}"
+VOLUME_SIZE="${VOLUME_SIZE:-200}"
+
 # Environment variable name for our secret; default is 'API_KEY'
 API_ENV_VAR_NAME="${API_ENV_VAR_NAME:-API_KEY}"
 
@@ -651,10 +655,10 @@ echo "Launching EC2 instance with Nitro Enclaves enabled..."
 INSTANCE_ID=$(aws ec2 run-instances \
   --region "$REGION" \
   --image-id "$AMI_ID" \
-  --instance-type m5.xlarge \
+  --instance-type "$INSTANCE_TYPE" \
   --key-name "$KEY_PAIR" \
   --user-data file://user-data.sh \
-  --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"VolumeSize":200}}]' \
+  --block-device-mappings "[{\"DeviceName\":\"/dev/xvda\",\"Ebs\":{\"VolumeSize\":${VOLUME_SIZE}}}]" \
   --enclave-options Enabled=true \
   --security-group-ids "$SECURITY_GROUP_ID" \
   --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=${FINAL_INSTANCE_NAME}},{Key=instance-script,Value=true}]" \

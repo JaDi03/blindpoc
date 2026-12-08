@@ -4,10 +4,13 @@ coverage/
 .next/
 contracts/out/
 contracts/cache/
-contracts/broadcast/*/31337/
+contracts/broadcast/
 .env
 .env.*
 !.env.example
 *.log
 .DS_Store
 Thumbs.db
+
+# e2e testnet run progress (job ids, digests)
+e2e-testnet-state.json
