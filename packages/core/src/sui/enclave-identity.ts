@@ -8,6 +8,7 @@ export interface SuiGrpcObjectResponse {
     readonly objectId: string;
     readonly type?: string;
     readonly owner?: unknown;
+    readonly previousTransaction?: string | null | undefined;
     readonly json?: Record<string, unknown> | null | undefined;
   } | null;
 }
@@ -21,11 +22,51 @@ export interface SuiGrpcEventsResponse {
   readonly endCursor: string | null;
 }
 
+export interface SuiGrpcTransactionResponse {
+  readonly $kind: string;
+  readonly Transaction?:
+    | {
+        readonly status: {
+          readonly success: boolean;
+          readonly error?: unknown;
+        };
+        readonly transaction?:
+          | {
+              readonly inputs?: readonly Record<string, unknown>[];
+              readonly commands?: readonly Record<string, unknown>[];
+            }
+          | null
+          | undefined;
+        readonly effects?:
+          | {
+              readonly changedObjects?: readonly {
+                readonly objectId: string;
+                readonly idOperation?: string;
+              }[];
+            }
+          | null
+          | undefined;
+        readonly objectTypes?: Readonly<Record<string, string>> | undefined;
+      }
+    | undefined;
+}
+
 export interface SuiIdentityReader {
   getObject(input: {
     readonly objectId: string;
-    readonly include?: { readonly json?: boolean };
+    readonly include?: {
+      readonly json?: boolean;
+      readonly previousTransaction?: boolean;
+    };
   }): Promise<SuiGrpcObjectResponse>;
+  getTransaction(input: {
+    readonly digest: string;
+    readonly include?: {
+      readonly transaction?: boolean;
+      readonly effects?: boolean;
+      readonly objectTypes?: boolean;
+    };
+  }): Promise<SuiGrpcTransactionResponse>;
   listEvents(input: {
     readonly filter: { readonly eventType: string };
     readonly limit?: number;
@@ -96,9 +137,118 @@ function parseUint64String(value: unknown, label: string): bigint {
   throw new EnclaveIdentityError(`${label} must be a non-negative integer`);
 }
 
+function verifyEnclaveCreationTransaction(
+  txRes: SuiGrpcTransactionResponse,
+  params: {
+    readonly enclaveId: Hex;
+    readonly enclaveConfigId: Hex;
+    readonly enclavePkg: string;
+    readonly enclaveModuleName: string;
+    readonly expectedAppTag: string;
+    readonly expectedEnclaveType: string;
+  },
+): void {
+  if (txRes.$kind !== "Transaction" || txRes.Transaction === undefined) {
+    throw new EnclaveIdentityError("Enclave creation transaction did not succeed");
+  }
+  const txData = txRes.Transaction;
+  if (!txData.status.success) {
+    throw new EnclaveIdentityError("Enclave creation transaction failed on Sui");
+  }
+
+  const changedObjects = txData.effects?.changedObjects;
+  const objectTypes = txData.objectTypes;
+  if (changedObjects === undefined || objectTypes === undefined) {
+    throw new EnclaveIdentityError("Enclave creation transaction missing effects or objectTypes");
+  }
+
+  const createdEnclaves = changedObjects.filter((obj) => {
+    if (obj.idOperation !== "Created") return false;
+    const rawType = objectTypes[obj.objectId];
+    return typeof rawType === "string" && normalizeMoveType(rawType) === params.expectedEnclaveType;
+  });
+
+  const singleCreated = createdEnclaves[0];
+  if (
+    createdEnclaves.length !== 1 ||
+    singleCreated === undefined ||
+    normalizeSuiAddress(singleCreated.objectId) !== params.enclaveId
+  ) {
+    throw new EnclaveIdentityError(
+      "Enclave creation transaction must create exactly the verified Enclave object",
+    );
+  }
+
+  const commands = txData.transaction?.commands;
+  const inputs = txData.transaction?.inputs;
+  if (commands === undefined || inputs === undefined) {
+    throw new EnclaveIdentityError("Enclave creation transaction missing commands or inputs");
+  }
+
+  const registerCalls: Record<string, unknown>[] = [];
+  for (const cmd of commands) {
+    if (cmd.$kind !== "MoveCall" || !isRecord(cmd.MoveCall)) continue;
+    const mc = cmd.MoveCall;
+    if (
+      typeof mc.package === "string" &&
+      normalizeSuiAddress(mc.package) === params.enclavePkg &&
+      mc.module === params.enclaveModuleName &&
+      mc.function === "register_enclave"
+    ) {
+      registerCalls.push(mc);
+    }
+  }
+
+  const moveCall = registerCalls[0];
+  if (registerCalls.length !== 1 || moveCall === undefined) {
+    throw new EnclaveIdentityError(
+      "Enclave creation transaction must invoke register_enclave exactly once",
+    );
+  }
+
+  const typeArgsRaw: unknown = moveCall.typeArguments;
+  if (
+    !Array.isArray(typeArgsRaw) ||
+    typeArgsRaw.length !== 1 ||
+    typeof typeArgsRaw[0] !== "string" ||
+    normalizeMoveType(typeArgsRaw[0]) !== params.expectedAppTag
+  ) {
+    throw new EnclaveIdentityError("register_enclave type argument does not match expected app type");
+  }
+
+  const argsRaw: unknown = moveCall.arguments;
+  const firstArg: unknown = Array.isArray(argsRaw) ? (argsRaw[0] as unknown) : undefined;
+  if (
+    !isRecord(firstArg) ||
+    firstArg.$kind !== "Input" ||
+    typeof firstArg.Input !== "number" ||
+    !Number.isInteger(firstArg.Input) ||
+    firstArg.Input < 0 ||
+    firstArg.Input >= inputs.length
+  ) {
+    throw new EnclaveIdentityError("register_enclave missing config input argument");
+  }
+
+  const configInput = inputs[firstArg.Input];
+  if (
+    configInput?.$kind !== "Object" ||
+    !isRecord(configInput.Object) ||
+    configInput.Object.$kind !== "SharedObject" ||
+    !isRecord(configInput.Object.SharedObject) ||
+    typeof configInput.Object.SharedObject.objectId !== "string"
+  ) {
+    throw new EnclaveIdentityError("register_enclave config argument is not a shared object input");
+  }
+
+  if (normalizeSuiAddress(configInput.Object.SharedObject.objectId) !== params.enclaveConfigId) {
+    throw new EnclaveIdentityError("Enclave was registered against a different EnclaveConfig");
+  }
+}
+
 /**
- * Verifies the live enclave identity from Sui state (`EnclaveConfig`, `Enclave`, and
- * `EvmIdentityVerified` events), rejecting any PCR mismatch or stale config version (T-06).
+ * Verifies the live enclave identity from Sui state (`EnclaveConfig`, `Enclave`, creation
+ * transaction binding `Enclave` to `EnclaveConfig` for R2-02, and `EvmIdentityVerified` events),
+ * rejecting any PCR mismatch or stale config version (T-06).
  */
 export async function verifyEnclaveIdentity(
   suiClient: SuiIdentityReader,
@@ -142,7 +292,7 @@ export async function verifyEnclaveIdentity(
 
   const enclaveRes = await suiClient.getObject({
     objectId: enclaveId,
-    include: { json: true },
+    include: { json: true, previousTransaction: true },
   });
   const enclaveObj = enclaveRes.object;
   if (!enclaveObj?.json || typeof enclaveObj.type !== "string") {
@@ -151,6 +301,32 @@ export async function verifyEnclaveIdentity(
   if (normalizeMoveType(enclaveObj.type) !== expectedEnclaveType) {
     throw new EnclaveIdentityError(`Unexpected Enclave type: ${enclaveObj.type}`);
   }
+  if (
+    typeof enclaveObj.previousTransaction !== "string" ||
+    enclaveObj.previousTransaction.length === 0
+  ) {
+    throw new EnclaveIdentityError("Enclave object missing creation transaction digest");
+  }
+
+  let creationTx: SuiGrpcTransactionResponse;
+  try {
+    creationTx = await suiClient.getTransaction({
+      digest: enclaveObj.previousTransaction,
+      include: { transaction: true, effects: true, objectTypes: true },
+    });
+  } catch (err) {
+    if (err instanceof EnclaveIdentityError) throw err;
+    throw new EnclaveIdentityError("Failed to read Enclave creation transaction");
+  }
+
+  verifyEnclaveCreationTransaction(creationTx, {
+    enclaveId,
+    enclaveConfigId,
+    enclavePkg,
+    enclaveModuleName: config.enclaveModuleName,
+    expectedAppTag,
+    expectedEnclaveType,
+  });
 
   const enclaveConfigVersion = parseUint64String(
     enclaveObj.json.config_version,

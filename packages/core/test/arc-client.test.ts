@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   decodeFunctionData,
+  encodeFunctionData,
   encodeEventTopics,
   encodeAbiParameters,
   type Hex,
@@ -15,6 +16,7 @@ import {
   ArcWriteClient,
   BOUNTY_POOL_ABI,
   MULTICALL3_FROM_ABI,
+  extractSubmittedBoxId,
   type ArcEnvironmentConfig,
   type ArcPublicClientLike,
   type ArcWalletClientLike,
@@ -48,6 +50,10 @@ void describe("ArcReadClient and ArcWriteClient", () => {
         await Promise.resolve();
         ranges.push({ from: fromBlock, to: toBlock });
         return [];
+      },
+      async getTransaction() {
+        await Promise.resolve();
+        throw new Error("unused");
       },
       async waitForTransactionReceipt() {
         await Promise.resolve();
@@ -125,6 +131,10 @@ void describe("ArcReadClient and ArcWriteClient", () => {
         await Promise.resolve();
         return [];
       },
+      async getTransaction() {
+        await Promise.resolve();
+        throw new Error("unused");
+      },
       async waitForTransactionReceipt({ hash }) {
         await Promise.resolve();
         return {
@@ -157,7 +167,9 @@ void describe("ArcReadClient and ArcWriteClient", () => {
     };
 
     const write = new ArcWriteClient(new ArcReadClient(mockPub, ARC_CFG), mockWallet);
-    const res = await write.openAndSubmitViaMulticall3From(1n, deliverable);
+    const boxId: Hex = `0x${"b0".repeat(32)}`;
+    await assert.rejects(write.openAndSubmitViaMulticall3From(1n, deliverable, "0x1234"));
+    const res = await write.openAndSubmitViaMulticall3From(1n, deliverable, boxId);
 
     assert.equal(res.jobId, 8n);
     assert.equal(writes.length, 2);
@@ -187,7 +199,72 @@ void describe("ArcReadClient and ArcWriteClient", () => {
     assert.equal(call1.target, ARC_CFG.escrowAddress);
     const decodedSubmit = decodeFunctionData({ abi: AGENTIC_ESCROW_ABI, data: call1.callData });
     assert.equal(decodedSubmit.functionName, "submit");
-    assert.deepEqual(decodedSubmit.args, [8n, deliverable, "0x"]);
+    assert.deepEqual(decodedSubmit.args, [8n, deliverable, boxId]);
     assert.equal(MULTICALL3_FROM_ABI[0].name, "aggregate3");
+  });
+});
+
+void describe("R2-08: PocBox named in the provider's own submit", () => {
+  const box: Hex = `0x${"b0".repeat(32)}`;
+  const deliverable: Hex = `0x${"de".repeat(32)}`;
+  const submit = (jobId: bigint, opt: Hex): Hex =>
+    encodeFunctionData({ abi: AGENTIC_ESCROW_ABI, functionName: "submit", args: [jobId, deliverable, opt] });
+  const open: Hex = encodeFunctionData({ abi: BOUNTY_POOL_ABI, functionName: "open", args: [1n] });
+  const multicall = (calls: readonly { target: Hex; callData: Hex }[]): Hex =>
+    encodeFunctionData({
+      abi: MULTICALL3_FROM_ABI,
+      functionName: "aggregate3",
+      args: [calls.map((c) => ({ ...c, allowFailure: false }))],
+    });
+
+  void it("reads the box from open+submit through Multicall3From", () => {
+    const input = multicall([
+      { target: ARC_CFG.bountyPoolAddress, callData: open },
+      { target: ARC_CFG.escrowAddress, callData: submit(8n, box) },
+    ]);
+    assert.equal(extractSubmittedBoxId({ to: ARC_CFG.multicall3FromAddress, input }, 8n, ARC_CFG), box);
+  });
+
+  void it("reads the box from a direct submit to the escrow", () => {
+    assert.equal(extractSubmittedBoxId({ to: ARC_CFG.escrowAddress, input: submit(8n, box) }, 8n, ARC_CFG), box);
+  });
+
+  void it("fails closed on another job, two submits, empty or zero box, or an unknown router", () => {
+    const other: Hex = `0x${"c0".repeat(32)}`;
+    const two = multicall([
+      { target: ARC_CFG.escrowAddress, callData: submit(8n, box) },
+      { target: ARC_CFG.escrowAddress, callData: submit(8n, other) },
+    ]);
+    assert.equal(extractSubmittedBoxId({ to: ARC_CFG.escrowAddress, input: submit(9n, box) }, 8n, ARC_CFG), null);
+    assert.equal(extractSubmittedBoxId({ to: ARC_CFG.multicall3FromAddress, input: two }, 8n, ARC_CFG), null);
+    assert.equal(extractSubmittedBoxId({ to: ARC_CFG.escrowAddress, input: submit(8n, "0x") }, 8n, ARC_CFG), null);
+    assert.equal(
+      extractSubmittedBoxId({ to: ARC_CFG.escrowAddress, input: submit(8n, `0x${"00".repeat(32)}`) }, 8n, ARC_CFG),
+      null,
+    );
+    assert.equal(
+      extractSubmittedBoxId({ to: "0x00000000000000000000000000000000000000ee", input: submit(8n, box) }, 8n, ARC_CFG),
+      null,
+    );
+    assert.equal(extractSubmittedBoxId({ to: null, input: submit(8n, box) }, 8n, ARC_CFG), null);
+  });
+
+  void it("ignores a transaction not sent by the provider of the JobSubmitted log", async () => {
+    const provider: Hex = "0x0000000000000000000000000000000000000202";
+    const stranger: Hex = "0x0000000000000000000000000000000000000203";
+    let from: Hex = stranger;
+    const pub: ArcPublicClientLike = {
+      getBlockNumber: () => Promise.resolve(1n),
+      readContract: () => Promise.reject(new Error("unused")),
+      getLogs: () => Promise.resolve([]),
+      waitForTransactionReceipt: () => Promise.reject(new Error("unused")),
+      getTransaction: () => Promise.resolve({ from, to: ARC_CFG.escrowAddress, input: submit(8n, box) }),
+    };
+    const read = new ArcReadClient(pub, ARC_CFG);
+    const txHash: Hex = `0x${"12".repeat(32)}`;
+    const ev = { jobId: 8n, provider, transactionHash: txHash, blockNumber: 1n };
+    assert.equal(await read.getSubmittedBoxId(ev), null);
+    from = provider;
+    assert.equal(await read.getSubmittedBoxId(ev), box);
   });
 });

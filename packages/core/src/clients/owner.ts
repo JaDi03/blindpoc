@@ -1,20 +1,25 @@
 import {
-  DefaultSealAdapter,
+  morseConfig as defaultMorseConfig,
   type NetworkConfig,
-  type SealAdapter,
-  type SealDecryptUnderRecipientFileOptions,
   type SealId,
   type WalrusReadAdapter,
   type WalrusUploadCommonOptions,
   type WalrusWriteAdapter,
-  toRecipientFileId,
   toWalrusBlobId,
 } from "@arcadiasystems/morse-sdk";
-import { SessionKey, type SealCompatibleClient } from "@mysten/seal";
+import {
+  ExpiredSessionKeyError,
+  SealClient,
+  SessionKey,
+  type KeyServerConfig,
+  type SealCompatibleClient,
+} from "@mysten/seal";
 import type { Signer } from "@mysten/sui/cryptography";
+import { Transaction } from "@mysten/sui/transactions";
+import { normalizeSuiAddress } from "@mysten/sui/utils";
 import { hexToBytes, sha256, type Hex } from "viem";
 import type { ArcWriteClient, CreatePoolParams, CreatePoolResult } from "../arc/client.ts";
-import { formatWalrusSpecUri } from "../config.ts";
+import { SUI_TESTNET_DEFAULTS, formatWalrusSpecUri } from "../config.ts";
 import { buildSpec, type RunSpec } from "../runner/run-poc.ts";
 
 export class OwnerClientError extends Error {
@@ -33,7 +38,10 @@ export interface PublishedSpecResult {
 
 export interface DecryptPaidPocParams {
   readonly suiClient: SealCompatibleClient;
-  readonly morseConfig: NetworkConfig;
+  readonly pocBoxPackageId?: string;
+  readonly morseConfig?: NetworkConfig;
+  readonly sealServerConfigs?: readonly KeyServerConfig[];
+  readonly sealThreshold?: number;
   readonly walrusReader: Pick<WalrusReadAdapter, "readBlob">;
   readonly signer: Signer;
   readonly fileId: string;
@@ -41,7 +49,7 @@ export interface DecryptPaidPocParams {
   readonly blobId: string;
   readonly expectedDeliverable: Hex;
   readonly clockSkewRetryDelayMs?: number;
-  readonly createSealAdapter?: () => SealAdapter;
+  readonly createSealClient?: () => Pick<SealClient, "decrypt">;
 }
 
 export interface DecryptedPocResult {
@@ -54,6 +62,9 @@ export function isSealClockSkewError(err: unknown): boolean {
   const parts: string[] = [];
   let cur: unknown = err;
   for (let depth = 0; depth < 4 && cur !== undefined && cur !== null; depth += 1) {
+    if (cur instanceof ExpiredSessionKeyError) {
+      return true;
+    }
     if (cur instanceof Error) {
       parts.push(cur.name, cur.message);
       cur = cur.cause;
@@ -69,6 +80,7 @@ export function isSealClockSkewError(err: unknown): boolean {
   return (
     combined.includes("creation time in the future") ||
     combined.includes("session key expired") ||
+    combined.includes("session key has expired") ||
     combined.includes("invalidtimestamp") ||
     combined.includes("expiredsessionkeyerror")
   );
@@ -99,36 +111,60 @@ export async function createBountyPool(
 }
 
 /**
- * Decrypts a paid PoC from Morse/Walrus using a fresh SealAdapter per call (H-11),
- * retrying once on Seal clock-skew errors (H-10), and verifies `sha256 == expectedDeliverable`.
+ * Decrypts a paid PoC from Walrus under `blindpoc_poc::poc_box::seal_approve` using a fresh
+ * `SealClient` per attempt (H-11), reusing the same `SessionKey` across one H-10 clock-skew wait,
+ * and verifies `sha256 == expectedDeliverable`.
  */
 export async function decryptPaidPoc(params: DecryptPaidPocParams): Promise<DecryptedPocResult> {
   const retryDelayMs = params.clockSkewRetryDelayMs ?? 5500;
+  const pocBoxPackageId = normalizeSuiAddress(
+    params.pocBoxPackageId ?? SUI_TESTNET_DEFAULTS.pocBoxPackageId,
+  );
+  const boxId = normalizeSuiAddress(params.fileId);
   const ciphertext = await params.walrusReader.readBlob(toWalrusBlobId(params.blobId));
-  const sealPackageId = params.morseConfig.originalPackageId ?? params.morseConfig.packageId;
-  const fileId = toRecipientFileId(params.fileId);
+  const sealIdBytes: SealId =
+    typeof params.sealId === "string" ? (hexToBytes(params.sealId) as SealId) : params.sealId;
+
+  const fallbackServers = (params.morseConfig ?? defaultMorseConfig({ network: "testnet" })).sealKeyServers;
+  const serverConfigs = [...(params.sealServerConfigs ?? fallbackServers)];
+  if (params.createSealClient === undefined && serverConfigs.length === 0) {
+    throw new OwnerClientError("At least one Seal key server config is required");
+  }
+
+  // Create SessionKey once so waiting on H-10 clock skew lets its creationTimeMs pass server time.
+  const sessionKey = await SessionKey.create({
+    address: params.signer.toSuiAddress(),
+    packageId: pocBoxPackageId,
+    ttlMin: 10,
+    signer: params.signer,
+    suiClient: params.suiClient,
+  });
+
+  const tx = new Transaction();
+  tx.moveCall({
+    target: `${pocBoxPackageId}::poc_box::seal_approve`,
+    arguments: [tx.pure.vector("u8", Array.from(sealIdBytes)), tx.object(boxId)],
+  });
+  tx.setSender(sessionKey.getAddress());
+  const txBytes = await tx.build({
+    client: params.suiClient,
+    onlyTransactionKind: true,
+  });
 
   const attemptDecrypt = async (): Promise<Uint8Array> => {
-    const sessionKey = await SessionKey.create({
-      address: params.signer.toSuiAddress(),
-      packageId: sealPackageId,
-      ttlMin: 10,
-      signer: params.signer,
-      suiClient: params.suiClient,
-    });
-    // Fresh adapter per request/identity so SealClient never reuses cached keys across roles (H-11).
-    const adapter =
-      params.createSealAdapter !== undefined
-        ? params.createSealAdapter()
-        : DefaultSealAdapter.fromMorseConfig(params.morseConfig, {}, params.suiClient);
-    const sealIdBytes: SealId =
-      typeof params.sealId === "string" ? (hexToBytes(params.sealId) as SealId) : params.sealId;
-    const opts: SealDecryptUnderRecipientFileOptions = {
+    // Fresh SealClient per attempt so key caches are never shared across roles/requests (H-11).
+    const client =
+      params.createSealClient !== undefined
+        ? params.createSealClient()
+        : new SealClient({
+            suiClient: params.suiClient,
+            serverConfigs,
+          });
+    return client.decrypt({
+      data: ciphertext,
       sessionKey,
-      sealId: sealIdBytes,
-      fileId,
-    };
-    return adapter.decryptUnderRecipientFile(ciphertext, opts);
+      txBytes,
+    });
   };
 
   let plaintextBytes: Uint8Array;

@@ -14,6 +14,7 @@ export const SUI_TESTNET_DEFAULTS = {
   walrusAggregatorUrl: "https://aggregator.walrus-testnet.walrus.space",
   walrusUploadRelayUrl: "https://upload-relay.testnet.walrus.space",
   uploadRelayMaxTipMist: 10_000_000,
+  pocBoxPackageId: "0x389b1b4cc91573968bfe1df107437a95758d085651f28601feaee501e26fee21" as Hex,
   enclaveModuleName: "enclave",
   appModuleName: "blindpoc_spike",
   appTypeName: "BLINDPOC_SPIKE",
@@ -64,6 +65,7 @@ export interface SuiMorseEnvironmentConfig {
   readonly grpcUrl: string;
   readonly walrusAggregatorUrl: string;
   readonly walrusUploadRelayUrl: string;
+  readonly pocBoxPackageId: Hex;
   readonly morsePackageId?: Hex;
   readonly morseOriginalPackageId?: Hex;
   readonly morseEventOriginPackageId?: Hex;
@@ -255,6 +257,13 @@ export function loadEnvironmentConfig(
           return trimmed as Hex;
         });
 
+  const pocBoxPackageId =
+    optionalSuiObjectId(env, "SUI_POC_BOX_PACKAGE_ID") ??
+    (suiNetworkRaw === "testnet" ? SUI_TESTNET_DEFAULTS.pocBoxPackageId : undefined);
+  if (pocBoxPackageId === undefined) {
+    throw new ConfigError("Missing required environment variable SUI_POC_BOX_PACKAGE_ID");
+  }
+
   const morsePackageId = optionalSuiObjectId(env, "MORSE_PACKAGE_ID");
   const morseOriginalPackageId = optionalSuiObjectId(env, "MORSE_ORIGINAL_PACKAGE_ID");
   const morseEventOriginPackageId = optionalSuiObjectId(env, "MORSE_EVENT_ORIGIN_PACKAGE_ID");
@@ -291,6 +300,7 @@ export function loadEnvironmentConfig(
       walrusUploadRelayUrl:
         optionalTrimmed(env, "WALRUS_UPLOAD_RELAY_URL") ??
         SUI_TESTNET_DEFAULTS.walrusUploadRelayUrl,
+      pocBoxPackageId,
       ...(morsePackageId === undefined ? {} : { morsePackageId }),
       ...(morseOriginalPackageId === undefined ? {} : { morseOriginalPackageId }),
       ...(morseEventOriginPackageId === undefined ? {} : { morseEventOriginPackageId }),

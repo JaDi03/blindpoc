@@ -1,4 +1,5 @@
 import {
+  decodeFunctionData,
   encodeFunctionData,
   erc20Abi,
   parseEventLogs,
@@ -112,6 +113,71 @@ export interface ArcPublicClientLike {
     readonly toBlock: bigint;
   }): Promise<readonly Log[]>;
   waitForTransactionReceipt(params: { readonly hash: Hex }): Promise<TransactionReceipt>;
+  getTransaction(params: { readonly hash: Hex }): Promise<ArcTransactionLike>;
+}
+
+export interface ArcTransactionLike {
+  readonly from: Hex;
+  readonly to: Hex | null;
+  readonly input: Hex;
+}
+
+export interface JobSubmittedEvent {
+  readonly jobId: bigint;
+  readonly provider: Hex;
+  readonly transactionHash: Hex;
+  readonly blockNumber: bigint;
+}
+
+const BOX_ID_PATTERN = /^0x[0-9a-f]{64}$/;
+const ZERO_BOX_ID = `0x${"00".repeat(32)}`;
+
+/**
+ * Returns the PocBox id a provider named in the `optParams` of its own `submit(jobId, ...)` call,
+ * sent straight to the escrow or inside one `aggregate3` of Multicall3From. Anything else
+ * (no such call, several, nested routers, a value that is not 32 bytes) yields `null`.
+ */
+export function extractSubmittedBoxId(
+  tx: Pick<ArcTransactionLike, "to" | "input">,
+  jobId: bigint,
+  addresses: { readonly escrowAddress: Hex; readonly multicall3FromAddress: Hex },
+): Hex | null {
+  if (tx.to === null) return null;
+  const target = tx.to.toLowerCase();
+  const escrow = addresses.escrowAddress.toLowerCase();
+
+  let escrowCalls: Hex[];
+  if (target === escrow) {
+    escrowCalls = [tx.input];
+  } else if (target === addresses.multicall3FromAddress.toLowerCase()) {
+    let decoded;
+    try {
+      decoded = decodeFunctionData({ abi: MULTICALL3_FROM_ABI, data: tx.input });
+    } catch {
+      return null;
+    }
+    escrowCalls = decoded.args[0]
+      .filter((call) => call.target.toLowerCase() === escrow)
+      .map((call) => call.callData);
+  } else {
+    return null;
+  }
+
+  const named: Hex[] = [];
+  for (const data of escrowCalls) {
+    let call;
+    try {
+      call = decodeFunctionData({ abi: AGENTIC_ESCROW_ABI, data });
+    } catch {
+      continue;
+    }
+    if (call.functionName !== "submit") continue;
+    const [callJobId, , optParams] = call.args;
+    if (callJobId === jobId) named.push(optParams.toLowerCase() as Hex);
+  }
+  const boxId = named.length === 1 ? named[0] : undefined;
+  if (boxId === undefined || !BOX_ID_PATTERN.test(boxId) || boxId === ZERO_BOX_ID) return null;
+  return boxId;
 }
 
 export interface ArcWalletClientLike {
@@ -377,6 +443,37 @@ export class ArcReadClient {
     }));
   }
 
+  async getJobSubmittedLogs(
+    fromBlock: bigint,
+    toBlock: bigint,
+  ): Promise<readonly JobSubmittedEvent[]> {
+    const logs = await this.getChunkedLogs(
+      this.config.escrowAddress,
+      findAbiEvent(AGENTIC_ESCROW_ABI, "JobSubmitted"),
+      fromBlock,
+      toBlock,
+    );
+    const parsed = parseEventLogs({
+      abi: AGENTIC_ESCROW_ABI,
+      eventName: "JobSubmitted",
+      logs: [...logs],
+    });
+    return parsed.map((ev) => ({
+      jobId: ev.args.jobId,
+      provider: ev.args.provider.toLowerCase() as Hex,
+      transactionHash: ev.transactionHash,
+      blockNumber: ev.blockNumber,
+    }));
+  }
+
+  /** The PocBox named by the provider in the transaction that emitted `JobSubmitted`, or `null`. */
+  async getSubmittedBoxId(ev: JobSubmittedEvent): Promise<Hex | null> {
+    const tx = await this.publicClient.getTransaction({ hash: ev.transactionHash });
+    // the binding counts only when the provider itself signed the submitting transaction
+    if (tx.from.toLowerCase() !== ev.provider.toLowerCase()) return null;
+    return extractSubmittedBoxId(tx, ev.jobId, this.config);
+  }
+
   private async getChunkedLogs(
     address: Hex,
     event: unknown,
@@ -482,7 +579,12 @@ export class ArcWriteClient {
   async openAndSubmitViaMulticall3From(
     poolId: bigint,
     deliverable: Hex,
+    boxId: Hex,
   ): Promise<OpenAndSubmitResult> {
+    const normalizedBoxId = boxId.toLowerCase() as Hex;
+    if (!BOX_ID_PATTERN.test(normalizedBoxId) || normalizedBoxId === ZERO_BOX_ID) {
+      throw new ArcClientError("boxId must be a non-zero 32-byte hex value");
+    }
     const pool = await this.read.getPool(poolId);
     await this.ensureUsdcAllowance(this.read.config.bountyPoolAddress, pool.bond);
     const predictedJobId = (await this.read.getJobCount()) + 1n;
@@ -495,7 +597,7 @@ export class ArcWriteClient {
     const submitCallData = encodeFunctionData({
       abi: AGENTIC_ESCROW_ABI,
       functionName: "submit",
-      args: [predictedJobId, deliverable, "0x"],
+      args: [predictedJobId, deliverable, normalizedBoxId],
     });
 
     const tx = await this.sendAndWait({

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   ARC_TESTNET_DEFAULTS,
   ConfigError,
+  SUI_TESTNET_DEFAULTS,
   assertLoopbackEnclaveUrl,
   formatWalrusSpecUri,
   loadEnvironmentConfig,
@@ -31,6 +32,15 @@ void describe("environment config and specUri validation", () => {
     assert.equal(cfg.arc.maxLogBlockRange, 10_000n);
     assert.equal(cfg.host.enclaveBaseUrl, "http://127.0.0.1:3000");
     assert.equal(cfg.enclaveIdentity.expectedPcrs.pcr0, "aa".repeat(48));
+    assert.equal(cfg.sui.pocBoxPackageId, SUI_TESTNET_DEFAULTS.pocBoxPackageId);
+
+    const customPkg = `0x${"77".repeat(32)}`;
+    const overridden = loadEnvironmentConfig({ ...VALID_ENV, SUI_POC_BOX_PACKAGE_ID: customPkg });
+    assert.equal(overridden.sui.pocBoxPackageId, customPkg);
+    assert.throws(
+      () => loadEnvironmentConfig({ ...VALID_ENV, SUI_NETWORK: "mainnet" }),
+      ConfigError,
+    );
   });
 
   void it("rejects missing required fields, bad addresses, and non-loopback enclave URLs", () => {

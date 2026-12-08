@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  buildRecipientFileSealId,
   morseConfig,
   toBlobObjectId,
   toSuiAddress,
@@ -21,9 +20,11 @@ import {
   EnclaveIdentityError,
   OwnerClientError,
   PocValidationError,
-  buildCreateAndTransferRecipientFileTx,
+  SUI_TESTNET_DEFAULTS,
+  buildCreatePocBoxTx,
+  buildFinalizePocBoxTx,
+  buildPocBoxSealId,
   decryptPaidPoc,
-  formatJobFileName,
   publishSpec,
   submitWhitehatPoc,
   type EnclaveIdentityConfig,
@@ -36,6 +37,7 @@ const ENCLAVE_PKG: Hex = `0x${"6a".repeat(32)}`;
 const APP_PKG: Hex = `0x${"f6".repeat(32)}`;
 const CONFIG_ID: Hex = `0x${"74".repeat(32)}`;
 const ENCLAVE_ID: Hex = `0x${"002a".padEnd(64, "b")}`;
+const BOX_ID: Hex = `0x${"99".repeat(32)}`;
 const PCR0 = "aa".repeat(48);
 const PK_BASE64 = "jEGcHUExzgeLmAlVWkuyX8+swlKn4X/lmSXmbtM/h6s=";
 const ENCLAVE_SUI = "0xa0b4b373ba5916d65bcf9aa172bdc90088062fa4347eedf8ce02b755723ac2f3";
@@ -66,6 +68,7 @@ const ID_CONFIG: EnclaveIdentityConfig = {
 function makeSuiReader(badPcr = false): SuiIdentityReader & SealCompatibleClient {
   const pcrB64 = Buffer.from(badPcr ? "00".repeat(48) : PCR0, "hex").toString("base64");
   const appTag = `${APP_PKG}::blindpoc_spike::BLINDPOC_SPIKE`;
+  const enclaveType = `${ENCLAVE_PKG}::enclave::Enclave<${appTag}>`;
   const client = new SuiGrpcClient({
     network: "testnet",
     baseUrl: "https://rpc.example.invalid",
@@ -86,6 +89,33 @@ function makeSuiReader(badPcr = false): SuiIdentityReader & SealCompatibleClient
       },
     };
   }) as typeof client.core.getObject;
+  client.core.resolveTransactionPlugin = () =>
+    async (
+      txData: {
+        readonly inputs: {
+          $kind: string;
+          UnresolvedObject?: { readonly objectId: string };
+        }[];
+      },
+      _opts: unknown,
+      next: () => Promise<void>,
+    ) => {
+      for (const input of txData.inputs) {
+        if (input.$kind === "UnresolvedObject" && input.UnresolvedObject !== undefined) {
+          const objectId = input.UnresolvedObject.objectId;
+          Object.assign(input, {
+            $kind: "Object",
+            Object: {
+              $kind: "SharedObject",
+              SharedObject: { objectId, initialSharedVersion: "42", mutable: false },
+            },
+          });
+          Reflect.deleteProperty(input, "UnresolvedObject");
+        }
+      }
+      await next();
+    };
+
   return {
     core: client.core,
     async getObject({ objectId }: { readonly objectId: string }) {
@@ -102,8 +132,42 @@ function makeSuiReader(badPcr = false): SuiIdentityReader & SealCompatibleClient
       return {
         object: {
           objectId: ENCLAVE_ID,
-          type: `${ENCLAVE_PKG}::enclave::Enclave<${appTag}>`,
+          type: enclaveType,
+          previousTransaction: "mockCreationTxDigest",
           json: { id: ENCLAVE_ID, config_version: "1", pk: PK_BASE64 },
+        },
+      };
+    },
+    async getTransaction() {
+      await Promise.resolve();
+      return {
+        $kind: "Transaction",
+        Transaction: {
+          status: { success: true, error: null },
+          transaction: {
+            inputs: [
+              {
+                $kind: "Object",
+                Object: { $kind: "SharedObject", SharedObject: { objectId: CONFIG_ID } },
+              },
+            ],
+            commands: [
+              {
+                $kind: "MoveCall",
+                MoveCall: {
+                  package: ENCLAVE_PKG,
+                  module: "enclave",
+                  function: "register_enclave",
+                  typeArguments: [appTag],
+                  arguments: [{ $kind: "Input", Input: 0 }],
+                },
+              },
+            ],
+          },
+          effects: {
+            changedObjects: [{ objectId: ENCLAVE_ID, idOperation: "Created" }],
+          },
+          objectTypes: { [ENCLAVE_ID]: enclaveType },
         },
       };
     },
@@ -171,28 +235,42 @@ void describe("owner and whitehat clients", () => {
     );
   });
 
-  void it("builds atomic Sui PTB: new_recipient_file_with_seal_prefix -> transfer_ownership -> share", () => {
-    const tx = new Transaction();
-    const cfg = morseConfig({ network: "testnet" });
-    buildCreateAndTransferRecipientFileTx(tx, {
-      packageId: cfg.packageId,
-      sealIdPrefix: new Uint8Array(32).fill(7),
-      blobId: BLOB_ID,
-      blobObjectId: `0x${"55".repeat(32)}`,
-      jobId: 42n,
-      plaintextSize: 128,
+  void it("builds poc_box create and finalize Sui PTBs and box-bound SealId", () => {
+    const pkg = SUI_TESTNET_DEFAULTS.pocBoxPackageId;
+    const createTx = new Transaction();
+    buildCreatePocBoxTx(createTx, {
+      packageId: pkg,
       enclaveSuiAddress: ENCLAVE_SUI,
     });
-    const commands = tx.getData().commands;
-    assert.equal(commands.length, 4);
-    assert.equal(commands[0]?.MoveCall?.function, "some");
-    assert.equal(commands[1]?.MoveCall?.function, "new_recipient_file_with_seal_prefix");
-    assert.equal(commands[2]?.MoveCall?.function, "transfer_ownership");
-    assert.equal(commands[3]?.MoveCall?.function, "share_recipient_file");
-    assert.equal(formatJobFileName(42n), "blindpoc-job-42");
+    const createCmds = createTx.getData().commands;
+    assert.equal(createCmds.length, 1);
+    const createMc = createCmds[0]?.MoveCall;
+    assert.ok(createMc !== undefined);
+    assert.equal(createMc.module, "poc_box");
+    assert.equal(createMc.function, "create");
+
+    const finalizeTx = new Transaction();
+    buildFinalizePocBoxTx(finalizeTx, {
+      packageId: pkg,
+      boxId: BOX_ID,
+      jobId: 42n,
+      blobId: BLOB_ID,
+    });
+    const finalizeCmds = finalizeTx.getData().commands;
+    assert.equal(finalizeCmds.length, 1);
+    const finalizeMc = finalizeCmds[0]?.MoveCall;
+    assert.ok(finalizeMc !== undefined);
+    assert.equal(finalizeMc.module, "poc_box");
+    assert.equal(finalizeMc.function, "finalize");
+
+    const nonce = new Uint8Array(16).fill(7);
+    const sealId = buildPocBoxSealId(BOX_ID, nonce);
+    assert.equal(sealId.length, 48);
+    assert.deepEqual(sealId.slice(0, 32), new Uint8Array(32).fill(0x99));
+    assert.deepEqual(sealId.slice(32), nonce);
   });
 
-  void it("whitehat verifies enclave identity (T-06), runs Arc first, then uses a fresh Seal adapter (H-11)", async () => {
+  void it("whitehat verifies enclave identity (T-06+R2-02), creates PocBox, encrypts with boxId prefix, runs Arc, then finalizes", async () => {
     const cfg = morseConfig({ network: "testnet" });
     const arcWrite = new ArcWriteClient(
       new ArcReadClient(
@@ -213,6 +291,10 @@ void describe("owner and whitehat clients", () => {
             await Promise.resolve();
             throw new Error("unused");
           },
+          async getTransaction() {
+            await Promise.resolve();
+            throw new Error("unused");
+          },
         },
         {
           rpcUrl: "https://rpc.example.invalid",
@@ -229,9 +311,11 @@ void describe("owner and whitehat clients", () => {
       { account: { address: "0x0000000000000000000000000000000000000201" }, writeContract: () => Promise.resolve("0x") },
     );
     const callOrder: string[] = [];
-    arcWrite.openAndSubmitViaMulticall3From = async (_poolId, deliverable) => {
+    let arcBoxId: string | undefined;
+    arcWrite.openAndSubmitViaMulticall3From = async (_poolId, deliverable, boxId) => {
       await Promise.resolve();
       callOrder.push(`arc:${deliverable}`);
+      arcBoxId = boxId;
       return {
         txHash: `0x${"aa".repeat(32)}`,
         receipt: {} as never,
@@ -260,20 +344,32 @@ void describe("owner and whitehat clients", () => {
       },
     };
 
+    let txCount = 0;
     const walletAdapter: WalletAdapter = {
       address: toSuiAddress(`0x${"88".repeat(32)}`),
       async signAndExecuteTransaction() {
         await Promise.resolve();
-        callOrder.push("sui_ptb");
+        txCount += 1;
+        if (txCount === 1) {
+          callOrder.push("sui_create_box");
+          return {
+            digest: "createDigest1",
+            gasUsedMist: 100n,
+            createdObjects: [
+              {
+                objectId: toSuiObjectId(BOX_ID),
+                objectType: `${SUI_TESTNET_DEFAULTS.pocBoxPackageId}::poc_box::PocBox`,
+              },
+            ],
+            deletedObjects: [],
+            events: [],
+          };
+        }
+        callOrder.push("sui_finalize_box");
         return {
-          digest: "suiDigest123",
+          digest: "finalizeDigest2",
           gasUsedMist: 100n,
-          createdObjects: [
-            {
-              objectId: toSuiObjectId(`0x${"99".repeat(32)}`),
-              objectType: `${cfg.recipientFileEventOriginPackageId ?? cfg.packageId}::recipient_file::RecipientFile`,
-            },
-          ],
+          createdObjects: [],
           deletedObjects: [],
           events: [],
         };
@@ -284,7 +380,9 @@ void describe("owner and whitehat clients", () => {
       },
     };
 
-    let adapterCreations = 0;
+    let clientCreations = 0;
+    let encryptedWithPkg = "";
+    let encryptedWithId = "";
     const specHash: Hex = `0x${"12".repeat(32)}`;
 
     await assert.rejects(
@@ -315,44 +413,50 @@ void describe("owner and whitehat clients", () => {
       specHash,
       steps: [{ caller: "attacker", data: "0xd0e30db0", value: 1n }],
       uploadOptions: { epochs: 1, deletable: true },
-      createSealAdapter: () => {
-        adapterCreations += 1;
+      createSealClient: () => {
+        clientCreations += 1;
         return {
-          async encrypt(plaintext) {
+          async encrypt({ packageId, id, data }) {
             await Promise.resolve();
+            encryptedWithPkg = packageId;
+            encryptedWithId = id;
             callOrder.push("seal_encrypt");
-            return { ciphertext: plaintext };
-          },
-          async decrypt() {
-            await Promise.resolve();
-            throw new Error("unused");
-          },
-          async decryptUnderRecipientFile() {
-            await Promise.resolve();
-            throw new Error("unused");
+            return { encryptedObject: data as Uint8Array<ArrayBuffer>, key: new Uint8Array(32) };
           },
         };
       },
     });
 
     assert.equal(out.jobId, 9n);
-    assert.equal(out.fileName, "blindpoc-job-9");
-    assert.equal(adapterCreations, 1);
-    assert.equal(callOrder[0]?.startsWith("arc:"), true);
-    assert.deepEqual(callOrder.slice(1), ["seal_encrypt", "walrus_start", "sui_ptb"]);
+    assert.equal(out.boxId, BOX_ID);
+    assert.equal(out.fileId, BOX_ID);
+    assert.equal(out.createSuiDigest, "createDigest1");
+    assert.equal(out.suiDigest, "finalizeDigest2");
+    assert.equal(clientCreations, 1);
+    assert.equal(encryptedWithPkg, SUI_TESTNET_DEFAULTS.pocBoxPackageId);
+    assert.ok(encryptedWithId.startsWith("99".repeat(32)));
+    assert.equal(callOrder[0], "sui_create_box");
+    assert.equal(callOrder[1], "seal_encrypt");
+    assert.equal(callOrder[2], "walrus_start");
+    assert.equal(callOrder[3]?.startsWith("arc:"), true);
+    // R2-08: the whitehat names its own box in its Arc submit
+    assert.equal(arcBoxId, out.boxId);
+    assert.equal(callOrder[4], "sui_finalize_box");
   });
 
-  void it("decryptPaidPoc uses fresh SealAdapter (H-11), retries once on clock skew (H-10), and verifies sha256", async () => {
+  void it("decryptPaidPoc uses poc_box::seal_approve with fresh SealClient (H-11), reuses SessionKey on H-10 retry, and verifies sha256", async () => {
     const cfg = morseConfig({ network: "testnet" });
     const signer = new Ed25519Keypair();
 
     const plaintextJson = JSON.stringify({ specHash: `0x${"12".repeat(32)}`, steps: [] });
     const plaintextBytes = stringToBytes(plaintextJson);
     const expectedDeliverable: Hex = sha256(plaintextBytes).toLowerCase() as Hex;
-    const testSealId = buildRecipientFileSealId(new Uint8Array(32).fill(5), new Uint8Array(16).fill(6));
+    const testSealId = buildPocBoxSealId(BOX_ID, new Uint8Array(16).fill(6));
 
     let attempts = 0;
-    let adapterInstances = 0;
+    let clientInstances = 0;
+    let seenSessionKey: unknown;
+    let sameSessionKeyOnRetry = false;
     const result = await decryptPaidPoc({
       suiClient: makeSuiReader(false),
       morseConfig: cfg,
@@ -363,28 +467,22 @@ void describe("owner and whitehat clients", () => {
         },
       },
       signer,
-      fileId: `0x${"44".repeat(32)}`,
+      fileId: BOX_ID,
       sealId: testSealId,
       blobId: BLOB_ID,
       expectedDeliverable,
       clockSkewRetryDelayMs: 5,
-      createSealAdapter: () => {
-        adapterInstances += 1;
+      createSealClient: () => {
+        clientInstances += 1;
         return {
-          async encrypt() {
-            await Promise.resolve();
-            throw new Error("unused");
-          },
-          async decrypt() {
-            await Promise.resolve();
-            throw new Error("unused");
-          },
-          async decryptUnderRecipientFile() {
+          async decrypt({ sessionKey }) {
             await Promise.resolve();
             attempts += 1;
             if (attempts === 1) {
+              seenSessionKey = sessionKey;
               throw new Error("Invalid session: creation time in the future");
             }
+            sameSessionKeyOnRetry = sessionKey === seenSessionKey;
             return plaintextBytes;
           },
         };
@@ -392,7 +490,8 @@ void describe("owner and whitehat clients", () => {
     });
 
     assert.equal(attempts, 2);
-    assert.equal(adapterInstances, 2);
+    assert.equal(clientInstances, 2);
+    assert.equal(sameSessionKeyOnRetry, true);
     assert.equal(result.deliverable, expectedDeliverable);
 
     await assert.rejects(
@@ -407,20 +506,12 @@ void describe("owner and whitehat clients", () => {
             },
           },
           signer,
-          fileId: `0x${"44".repeat(32)}`,
+          fileId: BOX_ID,
           sealId: testSealId,
           blobId: BLOB_ID,
           expectedDeliverable: `0x${"00".repeat(32)}`,
-          createSealAdapter: () => ({
-            async encrypt() {
-              await Promise.resolve();
-              throw new Error("unused");
-            },
+          createSealClient: () => ({
             async decrypt() {
-              await Promise.resolve();
-              throw new Error("unused");
-            },
-            async decryptUnderRecipientFile() {
               await Promise.resolve();
               return plaintextBytes;
             },

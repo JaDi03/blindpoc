@@ -5,13 +5,17 @@ import {
   EnclaveIdentityError,
   verifyEnclaveIdentity,
   type EnclaveIdentityConfig,
+  type SuiGrpcTransactionResponse,
   type SuiIdentityReader,
 } from "../src/index.ts";
 
 const ENCLAVE_PKG: Hex = `0x${"6a".repeat(32)}`;
 const APP_PKG: Hex = `0x${"f6".repeat(32)}`;
 const CONFIG_ID: Hex = `0x${"74".repeat(32)}`;
+const OTHER_CONFIG_ID: Hex = `0x${"85".repeat(32)}`;
 const ENCLAVE_ID: Hex = `0x${"002a".padEnd(64, "b")}`;
+const OTHER_ENCLAVE_ID: Hex = `0x${"002b".padEnd(64, "c")}`;
+const CREATION_DIGEST = "Gen2BY3TTFwEbKiPFoNm1GFtwuaKiQN6C2CpaSx6iNYS";
 
 const PCR0 =
   "c2cde8cb64965ad1a08c285e4f8232d0ad775147fb568f4a7ed985b23ab60945c981edd052a72fd73c827ed0a7bd0d31";
@@ -35,11 +39,98 @@ const BASE_CONFIG: EnclaveIdentityConfig = {
   expectedPcrs: { pcr0: PCR0, pcr1: PCR1, pcr2: PCR2 },
 };
 
+function makeCreationTx(overrides?: {
+  readonly statusSuccess?: boolean;
+  readonly kind?: string;
+  readonly configObjectId?: string;
+  readonly registerModule?: string;
+  readonly registerFn?: string;
+  readonly extraCreatedEnclave?: boolean;
+  readonly extraRegisterCall?: boolean;
+}): SuiGrpcTransactionResponse {
+  const appTag = `${APP_PKG}::blindpoc_spike::BLINDPOC_SPIKE`;
+  const enclaveType = `${ENCLAVE_PKG}::enclave::Enclave<${appTag}>`;
+  const commands: Record<string, unknown>[] = [
+    {
+      $kind: "MoveCall",
+      MoveCall: {
+        package: "0x2",
+        module: "nitro_attestation",
+        function: "load_nitro_attestation",
+        typeArguments: [],
+        arguments: [{ $kind: "Input", Input: 0 }, { $kind: "Input", Input: 1 }],
+      },
+    },
+    {
+      $kind: "MoveCall",
+      MoveCall: {
+        package: ENCLAVE_PKG,
+        module: overrides?.registerModule ?? "enclave",
+        function: overrides?.registerFn ?? "register_enclave",
+        typeArguments: [appTag],
+        arguments: [{ $kind: "Input", Input: 2 }, { $kind: "Result", Result: 0 }],
+      },
+    },
+  ];
+  if (overrides?.extraRegisterCall) {
+    commands.push({
+      $kind: "MoveCall",
+      MoveCall: {
+        package: ENCLAVE_PKG,
+        module: "enclave",
+        function: "register_enclave",
+        typeArguments: [appTag],
+        arguments: [{ $kind: "Input", Input: 2 }, { $kind: "Result", Result: 0 }],
+      },
+    });
+  }
+
+  const changedObjects = [
+    { objectId: ENCLAVE_ID, idOperation: "Created" },
+    ...(overrides?.extraCreatedEnclave
+      ? [{ objectId: OTHER_ENCLAVE_ID, idOperation: "Created" }]
+      : []),
+  ];
+  const objectTypes: Record<string, string> = {
+    [ENCLAVE_ID]: enclaveType,
+    ...(overrides?.extraCreatedEnclave ? { [OTHER_ENCLAVE_ID]: enclaveType } : {}),
+  };
+
+  return {
+    $kind: overrides?.kind ?? "Transaction",
+    Transaction: {
+      status: { success: overrides?.statusSuccess ?? true, error: null },
+      transaction: {
+        inputs: [
+          { $kind: "Pure", Pure: { bytes: "" } },
+          {
+            $kind: "Object",
+            Object: { $kind: "SharedObject", SharedObject: { objectId: "0x6" } },
+          },
+          {
+            $kind: "Object",
+            Object: {
+              $kind: "SharedObject",
+              SharedObject: { objectId: overrides?.configObjectId ?? CONFIG_ID },
+            },
+          },
+        ],
+        commands,
+      },
+      effects: { changedObjects },
+      objectTypes,
+    },
+  };
+}
+
 function makeMockSui(overrides?: {
   pcr0Base64?: string;
   configVersion?: string;
   enclaveVersion?: string;
   configType?: string;
+  previousTransaction?: string | null;
+  creationTx?: SuiGrpcTransactionResponse;
+  throwGetTx?: boolean;
   events?: readonly { readonly eventType: string; readonly json: Record<string, unknown> | null }[];
 }): SuiIdentityReader {
   const pcr0B64 = overrides?.pcr0Base64 ?? Buffer.from(PCR0, "hex").toString("base64");
@@ -68,6 +159,10 @@ function makeMockSui(overrides?: {
           object: {
             objectId: ENCLAVE_ID,
             type: `${ENCLAVE_PKG}::enclave::Enclave<${appTag}>`,
+            previousTransaction:
+              overrides && "previousTransaction" in overrides
+                ? overrides.previousTransaction
+                : CREATION_DIGEST,
             json: {
               id: ENCLAVE_ID,
               config_version: overrides?.enclaveVersion ?? "2",
@@ -77,6 +172,13 @@ function makeMockSui(overrides?: {
         };
       }
       return { object: null };
+    },
+    async getTransaction() {
+      await Promise.resolve();
+      if (overrides?.throwGetTx) {
+        throw new Error("RPC unavailable");
+      }
+      return overrides?.creationTx ?? makeCreationTx();
     },
     async listEvents() {
       await Promise.resolve();
@@ -106,8 +208,8 @@ function makeMockSui(overrides?: {
   };
 }
 
-void describe("verifyEnclaveIdentity (T-06)", () => {
-  void it("verifies PCRs, config version, derives Sui address, and resolves EVM address", async () => {
+void describe("verifyEnclaveIdentity (T-06 + R2-02)", () => {
+  void it("verifies PCRs, config version, creation tx binding, Sui address, and EVM address", async () => {
     const id = await verifyEnclaveIdentity(makeMockSui(), BASE_CONFIG);
     assert.equal(id.enclaveSuiAddress, EXPECTED_SUI_ADDR);
     assert.equal(id.enclaveEvmAddress, EXPECTED_EVM_ADDR);
@@ -115,7 +217,7 @@ void describe("verifyEnclaveIdentity (T-06)", () => {
     assert.equal(id.attestedTimestampMs, 1796686477806n);
   });
 
-  void it("rejects PCR mismatch, stale enclave config_version, wrong type, and missing/conflicting EVM event", async () => {
+  void it("rejects PCR mismatch, stale config_version, wrong type, and missing/conflicting EVM event", async () => {
     await assert.rejects(
       () => verifyEnclaveIdentity(makeMockSui({ pcr0Base64: Buffer.alloc(48, 0).toString("base64") }), BASE_CONFIG),
       EnclaveIdentityError,
@@ -151,6 +253,57 @@ void describe("verifyEnclaveIdentity (T-06)", () => {
               },
             ],
           }),
+          BASE_CONFIG,
+        ),
+      EnclaveIdentityError,
+    );
+  });
+
+  void it("rejects Enclave registered against another EnclaveConfig or invalid creation tx (R2-02)", async () => {
+    await assert.rejects(
+      () =>
+        verifyEnclaveIdentity(
+          makeMockSui({ creationTx: makeCreationTx({ configObjectId: OTHER_CONFIG_ID }) }),
+          BASE_CONFIG,
+        ),
+      EnclaveIdentityError,
+    );
+    await assert.rejects(
+      () => verifyEnclaveIdentity(makeMockSui({ previousTransaction: null }), BASE_CONFIG),
+      EnclaveIdentityError,
+    );
+    await assert.rejects(
+      () => verifyEnclaveIdentity(makeMockSui({ throwGetTx: true }), BASE_CONFIG),
+      EnclaveIdentityError,
+    );
+    await assert.rejects(
+      () =>
+        verifyEnclaveIdentity(
+          makeMockSui({ creationTx: makeCreationTx({ statusSuccess: false }) }),
+          BASE_CONFIG,
+        ),
+      EnclaveIdentityError,
+    );
+    await assert.rejects(
+      () =>
+        verifyEnclaveIdentity(
+          makeMockSui({ creationTx: makeCreationTx({ registerFn: "other_fn" }) }),
+          BASE_CONFIG,
+        ),
+      EnclaveIdentityError,
+    );
+    await assert.rejects(
+      () =>
+        verifyEnclaveIdentity(
+          makeMockSui({ creationTx: makeCreationTx({ extraCreatedEnclave: true }) }),
+          BASE_CONFIG,
+        ),
+      EnclaveIdentityError,
+    );
+    await assert.rejects(
+      () =>
+        verifyEnclaveIdentity(
+          makeMockSui({ creationTx: makeCreationTx({ extraRegisterCall: true }) }),
           BASE_CONFIG,
         ),
       EnclaveIdentityError,

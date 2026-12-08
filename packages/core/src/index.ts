@@ -74,6 +74,7 @@ export {
   verifyEnclaveIdentity,
   type SuiGrpcEventsResponse,
   type SuiGrpcObjectResponse,
+  type SuiGrpcTransactionResponse,
   type SuiIdentityReader,
   type VerifiedEnclaveIdentity,
 } from "./sui/enclave-identity.ts";
@@ -90,16 +91,19 @@ export {
   ArcReadClient,
   ArcWriteClient,
   JobStatus,
+  extractSubmittedBoxId,
   type ArcEntry,
   type ArcJob,
   type ArcPool,
   type ArcPublicClientLike,
+  type ArcTransactionLike,
   type ArcTxResult,
   type ArcWalletClientLike,
   type CreatePoolParams,
   type CreatePoolResult,
   type EntryOpenedEvent,
   type JobStatusValue,
+  type JobSubmittedEvent,
   type OpenAndSubmitResult,
   type PoolCreatedEvent,
 } from "./arc/client.ts";
@@ -117,10 +121,12 @@ export {
 
 export {
   WhitehatClientError,
-  buildCreateAndTransferRecipientFileTx,
-  formatJobFileName,
+  buildCreatePocBoxTx,
+  buildFinalizePocBoxTx,
+  buildPocBoxSealId,
   submitWhitehatPoc,
-  type CreateAndTransferRecipientFileArgs,
+  type CreatePocBoxArgs,
+  type FinalizePocBoxArgs,
   type SubmitWhitehatPocParams,
   type SubmitWhitehatPocResult,
 } from "./clients/whitehat.ts";
