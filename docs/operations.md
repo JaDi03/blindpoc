@@ -110,6 +110,12 @@ journalctl -u blindpoc-evaluator-host -f      # expect host_started, then vote_s
 
 The host refuses to start if the local enclave's key differs from the `Enclave` object on Sui.
 
+Build the host and the EIF from the same commit: after pulling a new commit, rebuild the EIF
+(section 2) before restarting the host, because the two speak the same request format.
+
+A job that gets no vote before it expires pays the whitehat nothing, so keep the host down for
+less time than the shortest open job has left.
+
 Gas is paid from `Coin<SUI>` objects. When the sponsor's SUI sits in its address balance, the
 host turns 0.2 SUI of it into a coin before the handover. If the whole balance is too low, the
 log repeats `handover_retry_later` until the sponsor is funded.
