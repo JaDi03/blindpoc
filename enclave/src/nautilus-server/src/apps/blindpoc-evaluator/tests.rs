@@ -1642,7 +1642,7 @@ async fn test_handover_rejects_all_what_if_attacks() {
 }
 
 #[tokio::test]
-async fn test_http_handover_route_rejects_unknown_fields_and_unconfigured_evaluator() {
+async fn test_http_handover_route_rejects_unknown_fields_and_invalid_request() {
     let state = test_state();
     let app = build_evaluator_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1684,7 +1684,7 @@ async fn test_http_handover_route_rejects_unknown_fields_and_unconfigured_evalua
         reqwest::StatusCode::UNPROCESSABLE_ENTITY
     );
 
-    // Placeholder zero BlindEvaluator address in arc_config.yaml rejected with 400
+    // A request that fails handover validation is rejected with 400 before any Arc or Seal call
     let unconfigured_res = client
         .post(format!("{base}/handover"))
         .json(&serde_json::json!({

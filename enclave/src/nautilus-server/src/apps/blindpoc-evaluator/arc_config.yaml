@@ -2,6 +2,5 @@
 chain_id: 5042002
 rpc_host: "rpc.testnet.arc.io"
 escrow_address: "0x1dcc28e52088280a121a5e4101b6b8a16696caa2"
-# Placeholders until BlindEvaluator v2 and BountyPool are deployed on Arc Testnet; replace before building the EIF image.
-blind_evaluator_address: "0x0000000000000000000000000000000000000000"
-bounty_pool_address: "0x0000000000000000000000000000000000000000"
+blind_evaluator_address: "0x0a5045e0159d0774aed3ec9ac44789d91c5fafbe"
+bounty_pool_address: "0x65a94ed2acf73a5f00065f52be28e7c6a7eb16ff"
