@@ -76,3 +76,4 @@ export {
   type BlobDurabilitySuiReader,
   type BlobDurabilityWalrusReader,
 } from "./poc-blob-durability.ts";
+export { createWalrusVerdictPublisher, type VerdictPublisher } from "./verdict-publisher.ts";

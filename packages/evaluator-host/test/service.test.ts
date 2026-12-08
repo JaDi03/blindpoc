@@ -24,6 +24,9 @@ import {
   formatDescription,
   formatWalrusSpecUri,
   serializeCanonicalVerdict,
+  settledKeyFor,
+  buildVerdictArtifact,
+  VERDICT_ARTIFACT_FIELDS,
   type ArcJob,
   type ArcPool,
   type ArcPublicClientLike,
@@ -57,6 +60,7 @@ import {
   type HostLogger,
   type PocSource,
   type SealKeyFetcher,
+  type VerdictPublisher,
   loadHostState,
   sanitizeLogMessage,
   saveHostState,
@@ -267,6 +271,8 @@ interface MockChainState {
   logRanges: { from: bigint; to: bigint }[];
   /** PocBox each job's provider names in its submit; FILE_ID_1 when absent. */
   jobBoxes?: Map<string, Hex>;
+  /** `BlindEvaluator.settledKey` per job, set by a vote; zero when absent. */
+  settledKeys?: Map<string, Hex>;
 }
 
 const submitTxHash = (jobId: string): Hex => `0x${BigInt(jobId).toString(16).padStart(64, "5")}`;
@@ -327,6 +333,9 @@ function makeMockArc(state: MockChainState, config: EnvironmentConfig["arc"]) {
         return res;
       }
       if (functionName === "signerSlot") return 1n;
+      if (functionName === "settledKey") {
+        return state.settledKeys?.get((args?.[0] as bigint).toString()) ?? `0x${"00".repeat(32)}`;
+      }
       if (functionName === "hasVoted" || functionName === "slotHasVoted") {
         const id = (args?.[0] as bigint).toString();
         return state.votedJobs.has(id);
@@ -476,8 +485,9 @@ function makeMockArc(state: MockChainState, config: EnvironmentConfig["arc"]) {
     async writeContract({ functionName, args }) {
       await Promise.resolve();
       if (functionName === "voteBySig") {
-        const verdict = args?.[0] as { jobId: bigint; pass: boolean };
+        const verdict = args?.[0] as { jobId: bigint; pass: boolean; verdictHash: Hex };
         const id = verdict.jobId.toString();
+        state.settledKeys?.set(id, settledKeyFor(verdict.pass, verdict.verdictHash));
         state.votedJobs.add(id);
         state.voteTxCalls.push({ jobId: verdict.jobId, pass: verdict.pass });
         const existing = state.jobs.get(id);
@@ -549,6 +559,8 @@ function makeConfig(stateFilePath: string, enclaveBaseUrl: string, maxDailySpend
       httpTimeoutMs: 5000,
       clockSkewRetryDelayMs: 5,
       pocBlobMinEpochsLeft: 2,
+      verdictBlobEpochs: 30,
+      maxDailyVerdicts: 50,
     },
   };
 }
@@ -1655,6 +1667,7 @@ function makeHandoverChain(): MockChainState {
     voteTxCalls: [],
     releaseTxCalls: [],
     logRanges: [],
+    settledKeys: new Map(),
   };
 }
 
@@ -1697,6 +1710,7 @@ function makeFakeSponsor(): FakeSponsor {
 async function makeHandoverService(
   behavior: FakeEnclaveBehavior,
   sponsor: HandoverSponsor | undefined,
+  verdictPublisher?: VerdictPublisher,
 ) {
   const key = generatePrivateKey();
   const evmAddr = privateKeyToAccount(key).address.toLowerCase() as Hex;
@@ -1725,9 +1739,10 @@ async function makeHandoverService(
     specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
     logger,
     ...(sponsor === undefined ? {} : { handoverSponsor: sponsor }),
+    ...(verdictPublisher === undefined ? {} : { verdictPublisher }),
     sleep: async () => Promise.resolve(),
   });
-  return { svc, enclave, chainState, statePath, cfg, lines, durabilityRequired };
+  return { svc, enclave, chainState, statePath, cfg, lines, durabilityRequired, key, evmAddr };
 }
 
 void describe("EvaluatorHostService handover after payment", () => {
@@ -1862,6 +1877,190 @@ void describe("EvaluatorHostService handover after payment", () => {
     try {
       await svc.pollOnce();
       assert.equal(enclave.handoverBodies.length, 0);
+    } finally {
+      await enclave.close();
+    }
+  });
+});
+
+function makeFakePublisher(failTimes = 0) {
+  const published: Uint8Array[] = [];
+  let failuresLeft = failTimes;
+  const publisher: VerdictPublisher = {
+    async publish(bytes) {
+      await Promise.resolve();
+      if (failuresLeft > 0) {
+        failuresLeft -= 1;
+        throw new Error("walrus upload relay unavailable");
+      }
+      published.push(bytes);
+      return { blobId: "VerdictBlobId", blobObjectId: `0x${"b0".repeat(32)}` };
+    },
+  };
+  return { publisher, published };
+}
+
+void describe("EvaluatorHostService public verdicts on Walrus", () => {
+  void it("publishes the settled verdict with only the public fields, after the handover", async () => {
+    const { publisher, published } = makeFakePublisher();
+    const { svc, enclave, statePath, cfg, lines } = await makeHandoverService(
+      { pass: true },
+      makeFakeSponsor(),
+      publisher,
+    );
+    try {
+      await svc.pollOnce();
+      assert.equal(enclave.handoverBodies.length, 1);
+      assert.equal(published.length, 1);
+      const artifact = JSON.parse(new TextDecoder().decode(published[0])) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(artifact), [...VERDICT_ARTIFACT_FIELDS]);
+      assert.equal(artifact.jobId, "7");
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.deepEqual(saved.publishedVerdicts["7"], { blobId: "VerdictBlobId", blobObjectId: `0x${"b0".repeat(32)}` });
+      assert.deepEqual(saved.unpublishedVerdicts, {});
+      assert.equal(saved.dailyVerdicts.count, 1);
+      assert.ok(lines.some((l) => l.includes('"verdict_published"') && l.includes("VerdictBlobId")));
+
+      await svc.pollOnce();
+      assert.equal(published.length, 1);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("keeps the verdict when Walrus fails, without holding back the handover, and retries", async () => {
+    const { publisher, published } = makeFakePublisher(1);
+    const { svc, enclave, statePath, cfg, lines } = await makeHandoverService(
+      { pass: true },
+      makeFakeSponsor(),
+      publisher,
+    );
+    try {
+      await svc.pollOnce();
+      let saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverDigest, "SuiHandoverDigest");
+      assert.ok("7" in saved.unpublishedVerdicts);
+      assert.ok(lines.some((l) => l.includes('"verdict_publish_failed"')));
+
+      await svc.pollOnce();
+      saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(published.length, 1);
+      assert.ok("7" in saved.publishedVerdicts);
+      assert.equal(saved.dailyVerdicts.count, 2);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("never publishes a verdict Arc did not settle", async () => {
+    const { publisher, published } = makeFakePublisher(1);
+    const { svc, enclave, chainState, statePath, cfg, lines } = await makeHandoverService(
+      { pass: true },
+      makeFakeSponsor(),
+      publisher,
+    );
+    try {
+      await svc.pollOnce();
+      chainState.settledKeys?.set("7", settledKeyFor(false, `0x${"99".repeat(32)}`));
+      await svc.pollOnce();
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(published.length, 0);
+      assert.deepEqual(saved.unpublishedVerdicts, {});
+      assert.equal(saved.publishedVerdicts["7"], undefined);
+      assert.ok(lines.some((l) => l.includes('"verdict_not_published"') && l.includes("not the one settled on Arc")));
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("waits while Arc has not settled the job", async () => {
+    const { publisher, published } = makeFakePublisher();
+    const { svc, enclave, chainState, statePath, cfg } = await makeHandoverService(
+      { pass: true },
+      makeFakeSponsor(),
+      publisher,
+    );
+    try {
+      delete chainState.settledKeys;
+      await svc.pollOnce();
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(published.length, 0);
+      assert.ok("7" in saved.unpublishedVerdicts);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("stops at the daily cap and keeps the verdict for the next day", async () => {
+    const { publisher, published } = makeFakePublisher();
+    const { svc, enclave, statePath, cfg } = await makeHandoverService(
+      { pass: true },
+      makeFakeSponsor(),
+      publisher,
+    );
+    try {
+      const initial = await loadHostState(statePath, cfg.host.arcStartBlock);
+      initial.dailyVerdicts = { dateUtc: new Date().toISOString().slice(0, 10), count: cfg.host.maxDailyVerdicts };
+      await saveHostState(statePath, initial);
+      await svc.pollOnce();
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(published.length, 0);
+      assert.ok("7" in saved.unpublishedVerdicts);
+      assert.equal(saved.dailyVerdicts.count, cfg.host.maxDailyVerdicts);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("uploads at most one verdict per poll", async () => {
+    const { publisher, published } = makeFakePublisher();
+    const { svc, enclave, chainState, statePath, cfg, key, evmAddr } = await makeHandoverService(
+      { pass: true },
+      makeFakeSponsor(),
+      publisher,
+    );
+    try {
+      const initial = await loadHostState(statePath, cfg.host.arcStartBlock);
+      for (const jobId of ["8", "9"]) {
+        const verdict = buildPublicVerdict({
+          jobId,
+          specHash: BUILT_SPEC.specHash,
+          deliverable: BUILT_POC.deliverable,
+          enclaveEvmAddress: evmAddr,
+          result: { broken: true, targetBalance: 0n, totalClaims: 1n, attackerProfit: 1n, trace: [] },
+        });
+        const descriptionHash = keccak256(stringToBytes(`job ${jobId}`));
+        const { verdictHash } = serializeCanonicalVerdict(verdict);
+        const signature = await privateKeyToAccount(key).signTypedData({
+          domain: {
+            name: EIP712_DOMAIN_NAME,
+            version: EIP712_DOMAIN_VERSION,
+            chainId: cfg.arc.chainId,
+            verifyingContract: cfg.arc.blindEvaluatorAddress,
+          },
+          types: BLIND_EVALUATOR_VERDICT_TYPES,
+          primaryType: "Verdict",
+          message: { jobId: BigInt(jobId), deliverable: BUILT_POC.deliverable, descriptionHash, pass: true, verdictHash },
+        });
+        initial.unpublishedVerdicts[jobId] = buildVerdictArtifact({
+          chainId: cfg.arc.chainId,
+          verifyingContract: cfg.arc.blindEvaluatorAddress,
+          verdict,
+          descriptionHash,
+          signature,
+        });
+        chainState.settledKeys?.set(jobId, settledKeyFor(true, verdictHash));
+      }
+      await saveHostState(statePath, initial);
+
+      await svc.pollOnce();
+      assert.equal(published.length, 1);
+      await svc.pollOnce();
+      assert.equal(published.length, 2);
+      await svc.pollOnce();
+      assert.equal(published.length, 3);
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.deepEqual(Object.keys(saved.publishedVerdicts).sort(), ["7", "8", "9"]);
     } finally {
       await enclave.close();
     }

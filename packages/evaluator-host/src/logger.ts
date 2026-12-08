@@ -9,6 +9,7 @@ export interface SafeLogEntry {
   readonly pass?: boolean;
   readonly verdictHash?: string;
   readonly txHash?: string;
+  readonly blobId?: string;
   readonly blockNumber?: string;
   readonly spentTodayWei?: string;
   readonly attempt?: number;

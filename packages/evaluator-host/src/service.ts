@@ -3,6 +3,10 @@ import {
   ArcWriteClient,
   JobStatus,
   MAX_SPEC_BYTES,
+  VerdictArtifactError,
+  buildVerdictArtifact,
+  serializeVerdictArtifact,
+  verifyVerdictArtifact,
   parseDescription,
   parseSpecJson,
   parseWalrusSpecUri,
@@ -25,8 +29,9 @@ import {
   fetchKeysWithRetry,
 } from "./seal-fetcher.ts";
 import { DailySpendGuard } from "./spend-guard.ts";
-import { type HostState, loadHostState, saveHostState } from "./state.ts";
+import { type HostState, loadHostState, saveHostState, utcDateKey } from "./state.ts";
 import { type PocSource } from "./sui-poc-source.ts";
+import { type VerdictPublisher } from "./verdict-publisher.ts";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const DEFAULT_ESTIMATED_TX_WEI = 5_000_000_000_000_000n;
@@ -43,6 +48,8 @@ export interface HostServiceDeps {
   readonly logger: HostLogger;
   /** Pays and co-signs the client's access after payment; without it no handover is attempted. */
   readonly handoverSponsor?: HandoverSponsor;
+  /** Stores public verdicts on Walrus once Arc settles them; without it nothing is published. */
+  readonly verdictPublisher?: VerdictPublisher;
   readonly estimatedTxCostWei?: bigint;
   readonly sleep?: (ms: number) => Promise<void>;
 }
@@ -69,6 +76,7 @@ export class EvaluatorHostService {
   readonly specWalrusReader: Pick<WalrusReadAdapter, "readBlob">;
   readonly logger: HostLogger;
   readonly handoverSponsor: HandoverSponsor | undefined;
+  readonly verdictPublisher: VerdictPublisher | undefined;
   readonly spendGuard: DailySpendGuard;
   readonly estimatedTxCostWei: bigint;
   readonly sleep: (ms: number) => Promise<void>;
@@ -91,6 +99,7 @@ export class EvaluatorHostService {
     this.specWalrusReader = deps.specWalrusReader;
     this.logger = deps.logger;
     this.handoverSponsor = deps.handoverSponsor;
+    this.verdictPublisher = deps.verdictPublisher;
     this.spendGuard = new DailySpendGuard(deps.config.host.maxDailySpendWei);
     this.estimatedTxCostWei = deps.estimatedTxCostWei ?? DEFAULT_ESTIMATED_TX_WEI;
     this.sleep =
@@ -213,6 +222,7 @@ export class EvaluatorHostService {
         }
       }
       await this.processHandovers(state);
+      await this.publishVerdicts(state);
 
       if (latestBlock >= lastScanned) {
         state.lastScannedBlock = latestBlock.toString();
@@ -570,6 +580,15 @@ export class EvaluatorHostService {
         };
         state.usedFileIds[candidate.fileId] = jobKey;
         state.pendingVotes[jobKey] = pendingVote;
+        if (this.verdictPublisher !== undefined) {
+          state.unpublishedVerdicts[jobKey] = buildVerdictArtifact({
+            chainId: this.config.arc.chainId,
+            verifyingContract: this.config.arc.blindEvaluatorAddress,
+            verdict: evalRes.verdict,
+            descriptionHash: evalRes.descriptionHash,
+            signature: evalRes.signature,
+          });
+        }
         await this.persistState(state);
 
         this.logger.info({
@@ -614,6 +633,60 @@ export class EvaluatorHostService {
     }
 
     return null;
+  }
+
+  /**
+   * Publishes signed verdicts on Walrus once Arc settled exactly that verdict. Runs after votes and
+   * handovers and uploads at most one verdict per poll, each with a time limit, so a slow or failing
+   * Walrus delays the next poll by one bounded upload at most.
+   */
+  private async publishVerdicts(state: HostState): Promise<void> {
+    const publisher = this.verdictPublisher;
+    if (publisher === undefined) return;
+    for (const [jobKey, artifact] of Object.entries(state.unpublishedVerdicts)) {
+      let uploaded = false;
+      try {
+        const settledKey = await this.arcRead.getSettledKey(BigInt(jobKey));
+        if (/^0x0{64}$/.test(settledKey)) continue;
+        const bytes = serializeVerdictArtifact(artifact);
+        try {
+          await verifyVerdictArtifact(bytes, {
+            settledKey,
+            chainId: this.config.arc.chainId,
+            verifyingContract: this.config.arc.blindEvaluatorAddress,
+          });
+        } catch (err) {
+          if (!(err instanceof VerdictArtifactError)) throw err;
+          // Arc settled another verdict, or this one is malformed: it is never published
+          Reflect.deleteProperty(state.unpublishedVerdicts, jobKey);
+          await this.persistState(state);
+          this.logger.warn({ event: "verdict_not_published", jobId: jobKey, message: err.message });
+          continue;
+        }
+
+        const today = utcDateKey();
+        if (state.dailyVerdicts.dateUtc !== today) state.dailyVerdicts = { dateUtc: today, count: 0 };
+        if (state.dailyVerdicts.count >= this.config.host.maxDailyVerdicts) return;
+        // the attempt is counted before it is paid for, so failures also stay under the cap
+        state.dailyVerdicts = { dateUtc: today, count: state.dailyVerdicts.count + 1 };
+        await this.persistState(state);
+
+        uploaded = true;
+        const published = await publisher.publish(bytes);
+        state.publishedVerdicts[jobKey] = published;
+        Reflect.deleteProperty(state.unpublishedVerdicts, jobKey);
+        await this.persistState(state);
+        this.logger.info({ event: "verdict_published", jobId: jobKey, blobId: published.blobId });
+      } catch (err) {
+        this.logger.warn({
+          event: "verdict_publish_failed",
+          jobId: jobKey,
+          errorCode: err instanceof Error ? err.name : "UnknownError",
+          message: err instanceof Error ? err.message : "verdict publish error",
+        });
+      }
+      if (uploaded) return;
+    }
   }
 
   /** Gives the pool owner access to each paid PoC once, through the enclave's `/handover`. */
