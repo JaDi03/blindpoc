@@ -24,6 +24,7 @@ pub struct ArcConfig {
     pub rpc_host: String,
     pub escrow_address: [u8; 20],
     pub blind_evaluator_address: [u8; 20],
+    pub bounty_pool_address: [u8; 20],
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +33,7 @@ struct ArcConfigRaw {
     rpc_host: String,
     escrow_address: String,
     blind_evaluator_address: String,
+    bounty_pool_address: String,
 }
 
 fn is_valid_rpc_host(host: &str) -> bool {
@@ -61,12 +63,15 @@ impl TryFrom<ArcConfigRaw> for ArcConfig {
         }
         let blind_evaluator_address = parse_fixed_hex_20(&raw.blind_evaluator_address)
             .map_err(|_| "invalid blind_evaluator_address".to_string())?;
+        let bounty_pool_address = parse_fixed_hex_20(&raw.bounty_pool_address)
+            .map_err(|_| "invalid bounty_pool_address".to_string())?;
 
         Ok(Self {
             chain_id: raw.chain_id,
             rpc_host: raw.rpc_host,
             escrow_address,
             blind_evaluator_address,
+            bounty_pool_address,
         })
     }
 }

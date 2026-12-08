@@ -1,0 +1,3 @@
+[package]
+name = "blindpoc_poc"
+edition = "2024"

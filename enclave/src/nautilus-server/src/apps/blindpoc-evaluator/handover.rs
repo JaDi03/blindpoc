@@ -73,9 +73,9 @@ pub struct HandoverResponse {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build_add_recipient_transaction(
+pub fn build_add_client_transaction(
     package_id: Address,
-    file_id: Address,
+    box_id: Address,
     initial_shared_version: u64,
     client_sui_address: Address,
     sender: Address,
@@ -84,27 +84,27 @@ pub fn build_add_recipient_transaction(
     gas_price: u64,
     gas_budget: u64,
 ) -> Result<Transaction, EnclaveError> {
-    let file_input = Input::Shared {
-        object_id: file_id,
+    let box_input = Input::Shared {
+        object_id: box_id,
         initial_shared_version,
         mutable: true,
     };
-    let recipient_input = Input::Pure {
+    let client_input = Input::Pure {
         value: bcs::to_bytes(&client_sui_address).map_err(|_| {
             EnclaveError::GenericError("Failed to serialize clientSuiAddress".to_string())
         })?,
     };
     let move_call = MoveCall {
         package: package_id,
-        module: Identifier::new("recipient_file")
+        module: Identifier::new("poc_box")
             .map_err(|_| EnclaveError::GenericError("Invalid module id".to_string()))?,
-        function: Identifier::new("add_recipient")
+        function: Identifier::new("add_client")
             .map_err(|_| EnclaveError::GenericError("Invalid function id".to_string()))?,
         type_arguments: vec![],
         arguments: vec![Argument::Input(0), Argument::Input(1)],
     };
     let ptb = ProgrammableTransaction {
-        inputs: vec![file_input, recipient_input],
+        inputs: vec![box_input, client_input],
         commands: vec![Command::MoveCall(move_call)],
     };
 
@@ -201,6 +201,16 @@ pub async fn handover_with_deps(
             "BlindEvaluator address is not configured".to_string(),
         ));
     }
+    if arc_config.bounty_pool_address == [0u8; 20] {
+        return Err(EnclaveError::GenericError(
+            "BountyPool address is not configured".to_string(),
+        ));
+    }
+    if SEAL_CONFIG.package_id == Address::ZERO {
+        return Err(EnclaveError::GenericError(
+            "Seal package is not configured".to_string(),
+        ));
+    }
 
     let job_id = parse_job_id_u256(&request.job_id)?;
     let file_id = Address::from_str(&request.file_id)
@@ -262,6 +272,11 @@ pub async fn handover_with_deps(
             "Job is not Completed".to_string(),
         ));
     }
+    if job.client != arc_config.bounty_pool_address {
+        return Err(EnclaveError::GenericError(
+            "Job client does not match configured BountyPool".to_string(),
+        ));
+    }
     if job.evaluator != arc_config.blind_evaluator_address {
         return Err(EnclaveError::GenericError(
             "Job evaluator does not match configured BlindEvaluator".to_string(),
@@ -301,8 +316,8 @@ pub async fn handover_with_deps(
     runner::verify_poc_spec_hash(&poc_bytes, spec_hash)
         .map_err(|e| EnclaveError::GenericError(e.to_string()))?;
 
-    // Step 4: Build and sign add_recipient(file, clientSuiAddress) with host as gas sponsor.
-    let tx = build_add_recipient_transaction(
+    // Step 4: Build and sign poc_box::add_client(box, clientSuiAddress) with host as gas sponsor.
+    let tx = build_add_client_transaction(
         SEAL_CONFIG.package_id,
         file_id,
         request.initial_shared_version,

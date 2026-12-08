@@ -428,10 +428,38 @@ fn test_enclave_sui_address_matches_eph_kp() {
 async fn test_seal_init_fetch_and_local_encrypt_binding() {
     let state = test_state();
     let file_id = "0x1111111111111111111111111111111111111111111111111111111111111111";
-    let mut seal_id = vec![0xabu8; 32];
-    seal_id.push(3u8);
+    let mut seal_id = vec![0x11u8; 32];
     seal_id.extend_from_slice(&[0xcdu8; 16]);
     let seal_id_hex = format!("0x{}", Hex::encode(&seal_id));
+
+    // Prefix mismatch or short sealId (< 33 bytes) must be rejected before creating a session.
+    let bad_prefix_err = seal::init_seal_fetch_inner(
+        &state.sui_kp_bytes,
+        InitSealFetchRequest {
+            file_id: file_id.to_string(),
+            initial_shared_version: 42,
+            seal_id: format!("0x{}{}", "22".repeat(32), "cd".repeat(16)),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(bad_prefix_err
+        .to_string()
+        .contains("32-byte PocBox object id"));
+
+    let short_id_err = seal::init_seal_fetch_inner(
+        &state.sui_kp_bytes,
+        InitSealFetchRequest {
+            file_id: file_id.to_string(),
+            initial_shared_version: 42,
+            seal_id: format!("0x{}", "11".repeat(32)),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(short_id_err
+        .to_string()
+        .contains("sealId must be at least 33 bytes"));
 
     let resp = seal::init_seal_fetch_inner(
         &state.sui_kp_bytes,
@@ -463,8 +491,8 @@ async fn test_seal_init_fetch_and_local_encrypt_binding() {
     match &ptb.commands[0] {
         Command::MoveCall(mc) => {
             assert_eq!(mc.package, seal::SEAL_CONFIG.package_id);
-            assert_eq!(mc.module.as_str(), "recipient_file");
-            assert_eq!(mc.function.as_str(), "seal_approve_with_prefix");
+            assert_eq!(mc.module.as_str(), "poc_box");
+            assert_eq!(mc.function.as_str(), "seal_approve");
             assert_eq!(mc.arguments, vec![Argument::Input(0), Argument::Input(1)]);
         }
         other => panic!("unexpected command: {other:?}"),
@@ -552,6 +580,7 @@ async fn test_seal_session_cap_64() {
     let state = test_state();
     let sessions = tokio::sync::RwLock::new(std::collections::HashMap::new());
     let file_id = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    let valid_seal_id = format!("0x{}0102", "11".repeat(32));
 
     for _ in 0..seal::MAX_PENDING_SESSIONS {
         seal::init_seal_fetch_with_sessions(
@@ -560,7 +589,7 @@ async fn test_seal_session_cap_64() {
             InitSealFetchRequest {
                 file_id: file_id.to_string(),
                 initial_shared_version: 1,
-                seal_id: "0x010302".to_string(),
+                seal_id: valid_seal_id.clone(),
             },
         )
         .await
@@ -573,7 +602,7 @@ async fn test_seal_session_cap_64() {
         InitSealFetchRequest {
             file_id: file_id.to_string(),
             initial_shared_version: 1,
-            seal_id: "0x010302".to_string(),
+            seal_id: valid_seal_id,
         },
     )
     .await;
@@ -1079,12 +1108,14 @@ fn handover_test_fixture() -> (
     let description = format!("blindpoc pool 1 spec 0x{}", Hex::encode(spec_hash));
 
     let evaluator = [0x44u8; 20];
+    let bounty_pool = [0x66u8; 20];
     let escrow = [0x55u8; 20];
     let arc_cfg = arc::ArcConfig {
         chain_id: 5_042_002,
         rpc_host: "rpc.testnet.arc.io".to_string(),
         escrow_address: escrow,
         blind_evaluator_address: evaluator,
+        bounty_pool_address: bounty_pool,
     };
 
     let file_id = "0x1111111111111111111111111111111111111111111111111111111111111111";
@@ -1151,7 +1182,7 @@ async fn test_handover_happy_path_and_tx_verification() {
         InitSealFetchRequest {
             file_id: file_id.clone(),
             initial_shared_version: 42,
-            seal_id: "0x01020304".to_string(),
+            seal_id: format!("0x{}01020304", "11".repeat(32)),
         },
     )
     .await
@@ -1191,8 +1222,8 @@ async fn test_handover_happy_path_and_tx_verification() {
             match &ptb.commands[0] {
                 Command::MoveCall(mc) => {
                     assert_eq!(mc.package, seal::SEAL_CONFIG.package_id);
-                    assert_eq!(mc.module.as_str(), "recipient_file");
-                    assert_eq!(mc.function.as_str(), "add_recipient");
+                    assert_eq!(mc.module.as_str(), "poc_box");
+                    assert_eq!(mc.function.as_str(), "add_client");
                     assert!(mc.type_arguments.is_empty());
                     assert_eq!(mc.arguments, vec![Argument::Input(0), Argument::Input(1)]);
                 }
@@ -1244,7 +1275,7 @@ async fn test_handover_seal_file_binding_and_replay_with_live_decryptor() {
         InitSealFetchRequest {
             file_id: file_a.to_string(),
             initial_shared_version: 42,
-            seal_id: "0x01020304".to_string(),
+            seal_id: format!("0x{}01020304", "11".repeat(32)),
         },
     )
     .await
@@ -1299,18 +1330,64 @@ async fn test_handover_rejects_all_what_if_attacks() {
         f_id: &str,
         ver: u64,
     ) -> String {
+        let prefix = f_id.strip_prefix("0x").unwrap_or(f_id);
         seal::init_seal_fetch_with_sessions(
             &sui_kp,
             sessions,
             InitSealFetchRequest {
                 file_id: f_id.to_string(),
                 initial_shared_version: ver,
-                seal_id: "0x01020304".to_string(),
+                seal_id: format!("0x{prefix}01020304"),
             },
         )
         .await
         .unwrap()
         .request_id
+    }
+
+    // 0. Job client != configured BountyPool (R2-03) and zero bounty_pool_address
+    {
+        let sessions = tokio::sync::RwLock::new(std::collections::HashMap::new());
+        let mut req = base_req.clone();
+        req.seal_request_id = new_session_req(state.sui_kp_bytes, &sessions, &file_id, 42).await;
+        let mut job = base_job.clone();
+        job.client = [0x88; 20];
+        let err = handover::handover_with_deps(
+            &state,
+            &arc_cfg,
+            &MockArcRpcClient { result: Ok(job) },
+            &MockSessionBoundDecryptor {
+                poc_bytes: poc_bytes.clone(),
+            },
+            &sessions,
+            req.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_no_poc_leak(&err);
+        assert!(err
+            .to_string()
+            .contains("Job client does not match configured BountyPool"));
+
+        let mut zero_pool_cfg = arc_cfg.clone();
+        zero_pool_cfg.bounty_pool_address = [0u8; 20];
+        let zero_err = handover::handover_with_deps(
+            &state,
+            &zero_pool_cfg,
+            &MockArcRpcClient {
+                result: Ok(base_job.clone()),
+            },
+            &MockSessionBoundDecryptor {
+                poc_bytes: poc_bytes.clone(),
+            },
+            &sessions,
+            req,
+        )
+        .await
+        .unwrap_err();
+        assert!(zero_err
+            .to_string()
+            .contains("BountyPool address is not configured"));
     }
 
     // 1. Job from another evaluator / pool

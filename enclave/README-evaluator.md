@@ -36,9 +36,9 @@ cargo check -j 2 --no-default-features --features seal-example
 - `GET /health_check`: returns the enclave Ed25519 public key and `allowed_endpoints.yaml` status.
 - `GET /get_attestation`: returns the Nitro NSM attestation document binding `eph_kp.public()`.
 - `POST /process_data`: returns `EvmIdentityResponse { evm_address }` signed by `eph_kp` (`intent = 0`, BCS).
-- `POST /init_seal_fetch`: creates a one-time ElGamal session and returns `{ requestId, encodedRequest, enclaveSuiAddress }` for Morse `recipient_file::seal_approve_with_prefix` on Sui Testnet.
+- `POST /init_seal_fetch`: creates a one-time ElGamal session and returns `{ requestId, encodedRequest, enclaveSuiAddress }` for `blindpoc_poc::poc_box::seal_approve` on Sui Testnet.
 - `POST /evaluate`: accepts `{ jobId, description, deliverable, specJson, sealRequestId, encryptedPoc, sealResponses, chainId, verifyingContract }`, verifies `keccak256(specJson)` against `description`, decrypts the PoC in memory, verifies `sha256(poc) == deliverable`, executes the EVM runner, and returns `{ verdict, verdictJson, verdictHash, descriptionHash, digest, signature, evmAddress }`.
-- `POST /handover`: accepts `{ jobId, description, specJson, fileId, initialSharedVersion, sealRequestId, encryptedPoc, sealResponses, gasSponsor, gasObjects, gasPrice, gasBudget }`, verifies `keccak256(specJson)` against `description`, queries `escrow.getJob(jobId)` directly over HTTPS against the `arc_config.yaml` RPC host (`rpc.testnet.arc.io`), requires `status == Completed`, `evaluator == blind_evaluator_address`, matching `description`, and non-zero `deliverable`, decrypts the PoC using the file-bound one-time Seal session, verifies `sha256(poc) == job.deliverable` and `poc.specHash == specHash`, and signs a sponsored Sui transaction calling `recipient_file::add_recipient(file, spec.clientSuiAddress)`. Returns `{ txBytes, enclaveSignature, transactionDigest, enclaveSuiAddress, clientSuiAddress, fileId }` without ever returning PoC bytes.
+- `POST /handover`: accepts `{ jobId, description, specJson, fileId, initialSharedVersion, sealRequestId, encryptedPoc, sealResponses, gasSponsor, gasObjects, gasPrice, gasBudget }`, verifies `keccak256(specJson)` against `description`, queries `escrow.getJob(jobId)` directly over HTTPS against the `arc_config.yaml` RPC host (`rpc.testnet.arc.io`), requires `status == Completed`, `client == bounty_pool_address`, `evaluator == blind_evaluator_address`, matching `description`, and non-zero `deliverable`, decrypts the PoC using the file-bound one-time Seal session, verifies `sha256(poc) == job.deliverable` and `poc.specHash == specHash`, and signs a sponsored Sui transaction calling `poc_box::add_client(box, spec.clientSuiAddress)`. Returns `{ txBytes, enclaveSignature, transactionDigest, enclaveSuiAddress, clientSuiAddress, fileId }` without ever returning PoC bytes.
 
 `/sign_evm` is intentionally not compiled or mounted under `blindpoc-evaluator`.
 
@@ -54,7 +54,7 @@ Account names match `^[a-z][a-z0-9_-]{0,31}$`.
 | `accounts` | `object` | 1 to 64 entries of `{ address, balance }` keyed by account name |
 | `setup` | `array` | 0 to 64 steps of `{ caller, data, value }` executed before the PoC |
 | `attacker` | `string` | Key present in `accounts` used to measure `attackerProfit` |
-| `clientSuiAddress` | `string` | Mandatory `0x`-prefixed 64 lowercase hex Sui address (non-zero) receiving `RecipientFile` access on `/handover`; ignored by the EVM runner |
+| `clientSuiAddress` | `string` | Mandatory `0x`-prefixed 64 lowercase hex Sui address (non-zero) receiving `PocBox` access on `/handover`; ignored by the EVM runner |
 
 `Poc` plaintext JSON follows v2.1 (`parsePoc`): `{"specHash":"0x<64 lowercase hex>","steps":[{"caller","data","value"}]}`
 with 1 to 16 steps, `data` up to 8192 bytes, and `STEP_GAS_LIMIT = 5_000_000`.
@@ -125,7 +125,7 @@ producing 65 bytes `r || s || v` with low `s` and `v` in `{27, 28}`.
 - `enclave/src/nautilus-server/src/apps/blindpoc-evaluator/arc_config.yaml` is compiled into the
   enclave binary (`include_str!`, measured in Nitro PCRs) and fixes `chain_id` (`5042002`),
   `rpc_host` (`rpc.testnet.arc.io`), `escrow_address` (`0x1dcc28e52088280a121a5e4101b6b8a16696caa2`),
-  and `blind_evaluator_address`.
+  `blind_evaluator_address`, and `bounty_pool_address`.
 - `enclave/src/nautilus-server/src/apps/blindpoc-evaluator/allowed_endpoints.yaml` declares
   `rpc.testnet.arc.io` so `configure_enclave.sh` sets up `vsock-proxy` and `/etc/hosts` for
   enclave-terminated TLS HTTPS calls (`eth_call` `getJob`).
@@ -133,7 +133,7 @@ producing 65 bytes `r || s || v` with low `s` and `v` in `{27, 28}`.
 Required deployment order before calling `/handover`:
 
 1. Deploy `BlindEvaluator` (v2) and `BountyPool` on Arc Testnet with a temporary admin signer.
-2. Set `blind_evaluator_address` in `arc_config.yaml` to the deployed `BlindEvaluator` address, then
+2. Set `blind_evaluator_address` and `bounty_pool_address` in `arc_config.yaml` to the deployed Arc addresses, then
    build the Nitro EIF image (`make ENCLAVE_APP=blindpoc-evaluator`).
 3. Register the enclave attestation and PCRs on Sui (`blindpoc_spike` / `enclave` Move registry).
 4. Call `proposeRotation` to the enclave's attested `evmAddress`, wait 10 minutes, and call

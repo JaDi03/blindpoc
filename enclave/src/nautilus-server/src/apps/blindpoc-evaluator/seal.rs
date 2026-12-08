@@ -26,7 +26,8 @@ use uuid::Uuid;
 
 pub const MAX_PENDING_SESSIONS: usize = 64;
 pub const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
-pub const MIN_SEAL_ID_BYTES: usize = 3;
+pub const POC_BOX_OBJECT_ID_BYTES: usize = 32;
+pub const MIN_SEAL_ID_BYTES: usize = 33;
 pub const MAX_SEAL_ID_BYTES: usize = 256;
 pub const MAX_ENCRYPTED_POC_BYTES: usize = 256 * 1024;
 pub const MAX_SEAL_RESPONSES_BYTES: usize = 64 * 1024;
@@ -180,10 +181,10 @@ pub fn decode_hex_bounded(
     Hex::decode(clean).map_err(|_| EnclaveError::GenericError(format!("Invalid {label} hex")))
 }
 
-/// Build the Morse `recipient_file::seal_approve_with_prefix(id, file)` PTB.
-pub fn build_morse_seal_approve_ptb(
+/// Build the `blindpoc_poc::poc_box::seal_approve(id, poc_box)` PTB.
+pub fn build_poc_box_seal_approve_ptb(
     package_id: Address,
-    file_id: Address,
+    box_id: Address,
     initial_shared_version: u64,
     seal_id: &[u8],
 ) -> Result<ProgrammableTransaction, EnclaveError> {
@@ -191,22 +192,22 @@ pub fn build_morse_seal_approve_ptb(
         value: bcs::to_bytes(&seal_id.to_vec())
             .map_err(|e| EnclaveError::GenericError(format!("Failed to serialize seal_id: {e}")))?,
     };
-    let file_input = Input::Shared {
-        object_id: file_id,
+    let box_input = Input::Shared {
+        object_id: box_id,
         initial_shared_version,
         mutable: false,
     };
     let move_call = MoveCall {
         package: package_id,
-        module: Identifier::new("recipient_file")
+        module: Identifier::new("poc_box")
             .map_err(|e| EnclaveError::GenericError(format!("Invalid module id: {e}")))?,
-        function: Identifier::new("seal_approve_with_prefix")
+        function: Identifier::new("seal_approve")
             .map_err(|e| EnclaveError::GenericError(format!("Invalid function id: {e}")))?,
         type_arguments: vec![],
         arguments: vec![Argument::Input(0), Argument::Input(1)],
     };
     Ok(ProgrammableTransaction {
-        inputs: vec![seal_id_input, file_input],
+        inputs: vec![seal_id_input, box_input],
         commands: vec![Command::MoveCall(move_call)],
     })
 }
@@ -223,6 +224,12 @@ pub async fn init_seal_fetch_with_sessions(
     sessions_lock: &RwLock<HashMap<String, PendingSealSession>>,
     req: InitSealFetchRequest,
 ) -> Result<InitSealFetchResponse, EnclaveError> {
+    if SEAL_CONFIG.package_id == Address::ZERO || SEAL_CONFIG.original_package_id == Address::ZERO {
+        return Err(EnclaveError::GenericError(
+            "Seal package is not configured".to_string(),
+        ));
+    }
+
     let file_id = Address::from_str(&req.file_id)
         .map_err(|_| EnclaveError::GenericError("Invalid fileId".to_string()))?;
     let seal_id = decode_hex_bounded(&req.seal_id, MAX_SEAL_ID_BYTES, "sealId")?;
@@ -230,6 +237,11 @@ pub async fn init_seal_fetch_with_sessions(
         return Err(EnclaveError::GenericError(format!(
             "sealId must be at least {MIN_SEAL_ID_BYTES} bytes"
         )));
+    }
+    if seal_id[..POC_BOX_OBJECT_ID_BYTES] != *file_id.inner() {
+        return Err(EnclaveError::GenericError(
+            "sealId must start with the 32-byte PocBox object id".to_string(),
+        ));
     }
 
     let wallet = Ed25519PrivateKey::new(*sui_kp_bytes);
@@ -262,7 +274,7 @@ pub async fn init_seal_fetch_with_sessions(
         mvr_name: None,
     };
 
-    let ptb = build_morse_seal_approve_ptb(
+    let ptb = build_poc_box_seal_approve_ptb(
         SEAL_CONFIG.package_id,
         file_id,
         req.initial_shared_version,
@@ -335,7 +347,7 @@ pub fn decrypt_with_session(
 
     if encrypted_object.package_id != SEAL_CONFIG.original_package_id {
         return Err(EnclaveError::GenericError(
-            "Encrypted object packageId does not match Morse originalPackageId".to_string(),
+            "Encrypted object packageId does not match configured Seal package".to_string(),
         ));
     }
     if encrypted_object.id != expected_seal_id {
