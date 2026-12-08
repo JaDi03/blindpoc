@@ -12,6 +12,8 @@ export interface PendingVoteRecord {
     readonly verdictHash: Hex;
   };
   readonly signature: Hex;
+  /** EVM address of the enclave that signed; a vote signed by an older enclave is evaluated again. */
+  readonly signer?: Hex;
 }
 
 export interface CompletedJobRecord {
@@ -124,6 +126,7 @@ export async function loadHostState(
         pendingVotes[jobId] = {
           fileId: val.fileId,
           signature: val.signature as Hex,
+          ...(typeof val.signer === "string" ? { signer: val.signer as Hex } : {}),
           verdict: {
             jobId: val.verdict.jobId,
             deliverable: val.verdict.deliverable as Hex,

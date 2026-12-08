@@ -951,6 +951,7 @@ void describe("EvaluatorHostService", () => {
           verdictHash: ser.verdictHash,
         },
         signature: sig,
+        signer: evmAddr,
       };
       await saveHostState(statePathC, persisted);
 
@@ -998,6 +999,53 @@ void describe("EvaluatorHostService", () => {
       assert.equal(enclave.evalCalls.count, 0);
       assert.deepEqual(chainStateC.voteTxCalls, [{ jobId: 7n, pass: true }]);
       assert.deepEqual(chainStateC.releaseTxCalls, [7n]);
+
+      // Scenario D: the pending vote was signed by an enclave that was rotated out -> evaluated again
+      const statePathD = await makeTempStateFile();
+      const cfgD = makeConfig(statePathD, enclave.url);
+      const persistedD = await loadHostState(statePathD, 0n);
+      const oldSigner = privateKeyToAccount(generatePrivateKey()).address.toLowerCase() as Hex;
+      persistedD.activeJobIds.push("7");
+      persistedD.jobBoxIds["7"] = FILE_ID_1;
+      persistedD.usedFileIds[FILE_ID_1] = "7";
+      persistedD.pendingVotes["7"] = { ...persisted.pendingVotes["7"], signer: oldSigner };
+      await saveHostState(statePathD, persistedD);
+      const jobC = chainStateC.jobs.get("7");
+      assert.ok(jobC);
+      const chainStateD: MockChainState = {
+        ...chainStateC,
+        jobs: new Map([["7", { ...jobC, status: JobStatus.Submitted }]]),
+        entries: new Map([["7", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false }]]),
+        votedJobs: new Set(),
+        voteTxCalls: [],
+        releaseTxCalls: [],
+        logRanges: [],
+      };
+      const arcD = makeMockArc(chainStateD, cfgD.arc);
+      const usedFileIdsSeen: Record<string, string>[] = [];
+      const svcD = new EvaluatorHostService({
+        config: cfgD,
+        enclaveIdentity: makeIdentity(evmAddr),
+        arcRead: arcD.arcRead,
+        arcWrite: arcD.arcWrite,
+        enclaveClient: new EnclaveHttpClient(cfgD.host.enclaveBaseUrl, 5000),
+        sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+        pocSource: {
+          findCandidatesForJob: async (q) => {
+            usedFileIdsSeen.push({ ...q.usedFileIds });
+            return Promise.resolve([]);
+          },
+        },
+        specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+        logger,
+        sleep: async () => Promise.resolve(),
+      });
+      await svcD.pollOnce();
+      assert.deepEqual(chainStateD.voteTxCalls, []);
+      assert.equal(usedFileIdsSeen.length, 1);
+      assert.equal(usedFileIdsSeen[0]?.[FILE_ID_1], undefined);
+      const afterD = await loadHostState(statePathD, 0n);
+      assert.equal(afterD.pendingVotes["7"], undefined);
     } finally {
       await enclave.close();
     }
@@ -1781,10 +1829,13 @@ void describe("EvaluatorHostService handover after payment", () => {
       let saved = await loadHostState(statePath, cfg.host.arcStartBlock);
       assert.equal(saved.completedJobs["7"]?.handoverError, undefined);
       assert.equal(sponsor.cosignCalls.length, 0);
+      // only the evaluation opened a Seal session: none is opened while there is no gas for the handover
+      assert.equal(enclave.initCalls.count, 1);
 
       await svc.pollOnce();
       saved = await loadHostState(statePath, cfg.host.arcStartBlock);
       assert.equal(saved.completedJobs["7"]?.handoverDigest, "SuiHandoverDigest");
+      assert.equal(enclave.initCalls.count, 2);
       assert.equal(enclave.handoverBodies.length, 1);
     } finally {
       await enclave.close();

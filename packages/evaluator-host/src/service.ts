@@ -369,6 +369,15 @@ export class EvaluatorHostService {
 
     if (!alreadyVoted) {
       let pending = state.pendingVotes[jobKey];
+      const currentSigner = this.enclaveIdentity.enclaveEvmAddress.toLowerCase();
+      if (pending !== undefined && pending.signer?.toLowerCase() !== currentSigner) {
+        // a vote signed by a rotated-out enclave can never land, so the PoC is evaluated again
+        Reflect.deleteProperty(state.pendingVotes, jobKey);
+        Reflect.deleteProperty(state.usedFileIds, pending.fileId);
+        await this.persistState(state);
+        this.logger.warn({ event: "stale_pending_vote_discarded", jobId: jobKey, fileId: pending.fileId });
+        pending = undefined;
+      }
       if (pending === undefined) {
         const evaluated = await this.evaluateJobOnEnclave(jobId, entry.poolId, job.description, job.deliverable, state);
         if (evaluated === null) return;
@@ -556,6 +565,7 @@ export class EvaluatorHostService {
             verdictHash: evalRes.verdictHash,
           },
           signature: evalRes.signature,
+          signer: this.enclaveIdentity.enclaveEvmAddress,
         };
         state.usedFileIds[candidate.fileId] = jobKey;
         state.pendingVotes[jobKey] = pendingVote;
@@ -663,6 +673,8 @@ export class EvaluatorHostService {
       throw new EnclaveRejectedError("PocBox of the paid job was not found");
     }
 
+    // gas first: a Seal session is only opened when the handover can be paid for
+    const gas = await sponsor.prepareGas();
     const initRes = await this.callWithNetworkRetry(() =>
       this.enclaveClient.initSealFetch(
         {
@@ -677,7 +689,6 @@ export class EvaluatorHostService {
       clockSkewRetryDelayMs: this.config.host.clockSkewRetryDelayMs,
       sleep: this.sleep,
     });
-    const gas = await sponsor.prepareGas();
     const res = await this.enclaveClient.handover(
       {
         jobId: jobId.toString(),
