@@ -17,10 +17,13 @@ show_help() {
     echo "    all traffics needs to be preconfigured for traffic forwarding."
     echo "  - AWS CLI is installed and configured with proper credentials"
     echo "  - The environment variable KEY_PAIR is set (e.g., export KEY_PAIR=my-key)"
+    echo "  - The environment variable OPERATOR_CIDR is set to your /32 IP (e.g., export OPERATOR_CIDR=203.0.113.10/32)"
+    echo "    Ports 3000 and 443 are intentionally left closed; the host service talks to 127.0.0.1:3000."
     echo "  - The instance type 'm5.xlarge' must be supported in your account/region for Nitro Enclaves"
     echo ""
     echo "Usage:"
     echo "  export KEY_PAIR=<your-key-pair-name>"
+    echo "  export OPERATOR_CIDR=<your-public-ip>/32"
     echo "  # optional: export REGION=<your-region>  (defaults to us-east-1)"
     echo "  # optional: export AMI_ID=<your-ami-id>  (defaults to ami-085ad6ae776d8f09c)"
     echo "  # optional: export API_ENV_VAR_NAME=<env-var-name> (defaults to 'API_KEY')"
@@ -77,6 +80,21 @@ if [ -z "$KEY_PAIR" ]; then
     echo "Error: Environment variable KEY_PAIR is not set. Please export KEY_PAIR=<your-key-name>."
     exit 1
 fi
+if [ -z "${OPERATOR_CIDR:-}" ]; then
+    echo "Error: Environment variable OPERATOR_CIDR is not set. Export your /32 IP (e.g., export OPERATOR_CIDR=203.0.113.10/32)."
+    exit 1
+fi
+if ! [[ "$OPERATOR_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/32$ ]] || [ "$OPERATOR_CIDR" = "0.0.0.0/32" ]; then
+    echo "Error: OPERATOR_CIDR must be a specific non-zero IPv4 /32 CIDR (got '$OPERATOR_CIDR')."
+    exit 1
+fi
+IFS='.' read -r o1 o2 o3 o4 _ <<<"${OPERATOR_CIDR%/32}"
+for oct in "$o1" "$o2" "$o3" "$o4"; do
+    if [ "$oct" -gt 255 ]; then
+        echo "Error: OPERATOR_CIDR contains an invalid IPv4 octet ('$OPERATOR_CIDR')."
+        exit 1
+    fi
+done
 # Check if yq is available
 if ! command -v yq >/dev/null 2>&1; then
   echo "Error: yq is not installed."
@@ -402,7 +420,7 @@ echo '{}' > secrets.json\\
 " expose_enclave.sh
             
             # Expose port 3001 for localhost-only access to seal init endpoint
-            sed -i '' "/socat TCP4-LISTEN:3000,reuseaddr,fork VSOCK-CONNECT:\$ENCLAVE_CID:3000 &/a\\
+            sed -i '' "/socat TCP4-LISTEN:3000,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:\$ENCLAVE_CID:3000 &/a\\
 \\
 # Seal example: Expose port 3001 for localhost-only access to init endpoint\\
 echo \"Exposing seal init endpoint on localhost:3001...\"\\
@@ -415,7 +433,7 @@ echo 'Creating empty secrets.json for seal example...'\\
 echo '{}' > secrets.json" expose_enclave.sh
             
             # Expose port 3001 for localhost-only access to seal init endpoint
-            sed -i "/socat TCP4-LISTEN:3000,reuseaddr,fork VSOCK-CONNECT:\$ENCLAVE_CID:3000 &/a\\
+            sed -i "/socat TCP4-LISTEN:3000,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:\$ENCLAVE_CID:3000 &/a\\
 \\
 # Seal example: Expose port 3001 for localhost-only access to init endpoint\\
 echo \"Exposing seal init endpoint on localhost:3001...\"\\
@@ -597,7 +615,7 @@ fi
 ############################
 # Create or Use Security Group
 ############################
-SECURITY_GROUP_NAME="instance-script-sg"
+SECURITY_GROUP_NAME="${SECURITY_GROUP_NAME:-blindpoc-enclave-sg}"
 
 SECURITY_GROUP_ID=$(aws ec2 describe-security-groups \
   --region "$REGION" \
@@ -606,11 +624,11 @@ SECURITY_GROUP_ID=$(aws ec2 describe-security-groups \
   --output text 2>/dev/null)
 
 if [ "$SECURITY_GROUP_ID" = "None" ] || [ -z "$SECURITY_GROUP_ID" ]; then
-  echo "Creating security group $SECURITY_GROUP_NAME..."
+  echo "Creating security group $SECURITY_GROUP_NAME (SSH 22 restricted to $OPERATOR_CIDR)..."
   SECURITY_GROUP_ID=$(aws ec2 create-security-group \
     --region "$REGION" \
     --group-name "$SECURITY_GROUP_NAME" \
-    --description "Security group allowing SSH (22), HTTPS (443), and port 3000" \
+    --description "Security group allowing SSH (22) only from operator /32" \
     --query "GroupId" --output text)
 
   # Ensure that the security group is created successfully
@@ -620,13 +638,7 @@ if [ "$SECURITY_GROUP_ID" = "None" ] || [ -z "$SECURITY_GROUP_ID" ]; then
   fi
 
   aws ec2 authorize-security-group-ingress --region "$REGION" \
-    --group-id "$SECURITY_GROUP_ID" --protocol tcp --port 22 --cidr 0.0.0.0/0
-
-  aws ec2 authorize-security-group-ingress --region "$REGION" \
-    --group-id "$SECURITY_GROUP_ID" --protocol tcp --port 443 --cidr 0.0.0.0/0
-
-  aws ec2 authorize-security-group-ingress --region "$REGION" \
-    --group-id "$SECURITY_GROUP_ID" --protocol tcp --port 3000 --cidr 0.0.0.0/0
+    --group-id "$SECURITY_GROUP_ID" --protocol tcp --port 22 --cidr "$OPERATOR_CIDR"
 else
   echo "Using existing security group $SECURITY_GROUP_NAME ($SECURITY_GROUP_ID)"
 fi
@@ -682,4 +694,4 @@ echo "[*] Please wait 2-3 minutes for the instance to finish the init script bef
 echo "[*] ssh inside the launched EC2 instance. e.g. \`ssh ec2-user@\"$PUBLIC_IP\"\` assuming the ssh-key is loaded into the agent."
 echo "[*] Clone or copy the repo with the above generated code."
 echo "[*] Inside repo directory: 'make ENCLAVE_APP=<APP> && make run'"
-echo "[*] Run expose_enclave.sh from within the EC2 instance to expose the enclave to the internet."
+echo "[*] Run expose_enclave.sh from within the EC2 instance to bind the enclave on 127.0.0.1:3000 for the local host service."
