@@ -3,6 +3,8 @@ const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
+  // loaded from node_modules at run time: Walrus reads its wasm file next to its own code
+  serverExternalPackages: ["@mysten/walrus", "@mysten/walrus-wasm"],
   async headers() {
     return [
       {

@@ -1,0 +1,343 @@
+import { createHash } from "node:crypto";
+import { EncryptedObject } from "@mysten/seal";
+import { fromBase64, normalizeSuiAddress, toBase64 } from "@mysten/sui/utils";
+import { verifyPersonalMessageSignature } from "@mysten/sui/verify";
+import {
+  MAX_CIPHERTEXT_BYTES,
+  blobRequestMessage,
+  type ExecuteResponse,
+  type PreparedBlobResponse,
+  type PreparedTxResponse,
+} from "../../lib/submit-protocol.ts";
+import { SubmitError } from "./errors.ts";
+import { Mutex } from "./mutex.ts";
+import { PendingTxs } from "./pending.ts";
+import { emptyState, type StoredBlobStep, type SubmitState, type SubmitStateStore } from "./state.ts";
+
+const SUI_ADDRESS_RE = /^0x[0-9a-fA-F]{64}$/;
+const ARC_TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+const JOB_ID_RE = /^[1-9][0-9]{0,30}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export interface SubmittedJob {
+  /** True when the job is in `Submitted` on Arc, is judged by our evaluator and was submitted by `arcTxHash`. */
+  readonly submitted: boolean;
+  /** The PocBox the provider named in that submit, or null. */
+  readonly boxId: string | null;
+}
+
+export interface PocBoxView {
+  readonly creator: string;
+  readonly enclave: string;
+  readonly finalized: boolean;
+}
+
+export interface ExecutedTx {
+  readonly digest: string;
+  readonly success: boolean;
+  readonly createdBoxId: string | null;
+}
+
+/** What the service needs from Sui, Walrus and Arc; `chain.ts` backs it with the real networks. */
+export interface SubmitChain {
+  readonly enclaveSuiAddress: string;
+  readonly pocBoxPackageId: string;
+  /** Seal key servers the evaluator decrypts with, and how many of them a PoC needs. */
+  readonly sealKeyServerIds: readonly string[];
+  readonly sealThreshold: number;
+  sponsorHasGas(): Promise<boolean>;
+  buildCreateBoxTx(sender: string): Promise<Uint8Array>;
+  readSubmittedJob(jobId: bigint, arcTxHash: string): Promise<SubmittedJob>;
+  readPocBox(boxId: string): Promise<PocBoxView | null>;
+  /** Registers (paid by the sponsor, owned by `owner`) and uploads the blob, resuming from `resume`. */
+  storeBlob(params: {
+    readonly ciphertext: Uint8Array;
+    readonly owner: string;
+    readonly resume: StoredBlobStep | undefined;
+    readonly onStep: (step: StoredBlobStep) => void;
+    readonly signal: AbortSignal;
+  }): Promise<Extract<StoredBlobStep, { step: "uploaded" }>>;
+  buildFinalizeTx(params: {
+    readonly sender: string;
+    readonly boxId: string;
+    readonly jobId: bigint;
+    readonly uploaded: Extract<StoredBlobStep, { step: "uploaded" }>;
+  }): Promise<Uint8Array>;
+  /** Co-signs as gas owner and executes; throws when the network refused it before execution. */
+  executeSponsored(txBytes: Uint8Array, senderSignature: string): Promise<ExecutedTx>;
+}
+
+export interface SubmitLimits {
+  /** Sponsored transactions prepared per UTC day, for everyone. */
+  readonly dailyTotal: number;
+  /** Sponsored transactions prepared per UTC day, for one client address. */
+  readonly dailyPerClient: number;
+  readonly pendingTtlMs: number;
+  readonly maxPending: number;
+  readonly walrusTimeoutMs: number;
+}
+
+export const DEFAULT_SUBMIT_LIMITS: SubmitLimits = {
+  dailyTotal: 300,
+  dailyPerClient: 12,
+  pendingTtlMs: 10 * 60_000,
+  maxPending: 500,
+  walrusTimeoutMs: 120_000,
+};
+
+/** Runs a network read or build; a failure becomes a retryable 503 that spent nothing. */
+async function upstream<T>(task: () => Promise<T>, code: string, message: string): Promise<T> {
+  try {
+    return await task();
+  } catch (err) {
+    if (err instanceof SubmitError) throw err;
+    throw new SubmitError(503, code, message);
+  }
+}
+
+function utcDay(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function parseSuiAddress(raw: unknown, field: string): string {
+  if (typeof raw !== "string" || !SUI_ADDRESS_RE.test(raw)) {
+    throw new SubmitError(400, "bad_request", `${field} must be a 32-byte Sui address`);
+  }
+  return normalizeSuiAddress(raw);
+}
+
+function parseBase64(raw: unknown, field: string): Uint8Array {
+  if (typeof raw !== "string" || raw.length === 0 || !BASE64_RE.test(raw)) {
+    throw new SubmitError(400, "bad_request", `${field} must be base64`);
+  }
+  return fromBase64(raw);
+}
+
+function parseSignature(raw: unknown, field: string): string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 4096 || !BASE64_RE.test(raw)) {
+    throw new SubmitError(400, "bad_request", `${field} must be a base64 Sui signature`);
+  }
+  return raw;
+}
+
+export class SubmitService {
+  private readonly chain: SubmitChain;
+  private readonly store: SubmitStateStore;
+  private readonly limits: SubmitLimits;
+  private readonly now: () => number;
+  private readonly pending: PendingTxs;
+  private readonly state: SubmitState;
+  // Walrus registration spends the sponsor's WAL coins: one at a time
+  private readonly walrusLock = new Mutex();
+
+  constructor(chain: SubmitChain, store: SubmitStateStore, limits: SubmitLimits, now: () => number = Date.now) {
+    this.chain = chain;
+    this.store = store;
+    this.limits = limits;
+    this.now = now;
+    this.pending = new PendingTxs(limits.pendingTtlMs, limits.maxPending, now);
+    this.state = store.load();
+  }
+
+  async prepareBox(body: Record<string, unknown>, client: string): Promise<PreparedTxResponse> {
+    const sender = parseSuiAddress(body.sender, "sender");
+    await this.requireSponsorGas();
+    this.reserveDaily(client);
+    const txBytes = await upstream(() => this.chain.buildCreateBoxTx(sender), "sui_unavailable", "Sui is not reachable; retry");
+    this.issue(txBytes, { kind: "create", sender });
+    return { txBytes: toBase64(txBytes) };
+  }
+
+  async prepareBlob(body: Record<string, unknown>, client: string): Promise<PreparedBlobResponse> {
+    if (typeof body.jobId !== "string" || !JOB_ID_RE.test(body.jobId)) {
+      throw new SubmitError(400, "bad_request", "jobId must be a positive decimal integer");
+    }
+    if (typeof body.arcTxHash !== "string" || !ARC_TX_HASH_RE.test(body.arcTxHash)) {
+      throw new SubmitError(400, "bad_request", "arcTxHash must be a 32-byte hex hash");
+    }
+    const jobIdText = body.jobId;
+    const jobId = BigInt(jobIdText);
+    const arcTxHash = body.arcTxHash.toLowerCase();
+    const sender = parseSuiAddress(body.sender, "sender");
+    const signature = parseSignature(body.signature, "signature");
+    if (typeof body.ciphertext === "string" && body.ciphertext.length > Math.ceil(MAX_CIPHERTEXT_BYTES / 3) * 4) {
+      throw new SubmitError(413, "too_large", "the encrypted PoC is larger than 256 KiB");
+    }
+    const ciphertext = parseBase64(body.ciphertext, "ciphertext");
+    if (ciphertext.byteLength > MAX_CIPHERTEXT_BYTES) {
+      throw new SubmitError(413, "too_large", "the encrypted PoC is larger than 256 KiB");
+    }
+
+    // only the holder of the temporary key may spend the sponsor's WAL on this job
+    const digest = createHash("sha256").update(ciphertext).digest("hex");
+    const message = new TextEncoder().encode(blobRequestMessage(jobIdText, arcTxHash, digest));
+    try {
+      await verifyPersonalMessageSignature(message, signature, { address: sender });
+    } catch {
+      throw new SubmitError(401, "bad_signature", "the request is not signed by the sender key");
+    }
+
+    if (this.state.jobs[jobIdText]?.finalized === true) {
+      throw new SubmitError(409, "already_finalized", "this job already has its PoC on Walrus");
+    }
+
+    const job = await upstream(
+      () => this.chain.readSubmittedJob(jobId, arcTxHash),
+      "arc_unavailable",
+      "Arc is not reachable; retry",
+    );
+    if (!job.submitted) {
+      throw new SubmitError(409, "job_not_submitted", "the job is not submitted on Arc by this transaction");
+    }
+    if (job.boxId === null) {
+      throw new SubmitError(409, "no_box", "the Arc submit does not name a PocBox");
+    }
+    const boxId = normalizeSuiAddress(job.boxId);
+    const box = await upstream(() => this.chain.readPocBox(boxId), "sui_unavailable", "Sui is not reachable; retry");
+    if (box === null) {
+      throw new SubmitError(409, "box_not_found", "the PocBox named on Arc is not ours");
+    }
+    if (normalizeSuiAddress(box.creator) !== sender) {
+      throw new SubmitError(403, "not_creator", "the PocBox was created by another key");
+    }
+    if (normalizeSuiAddress(box.enclave) !== normalizeSuiAddress(this.chain.enclaveSuiAddress)) {
+      throw new SubmitError(409, "wrong_enclave", "the PocBox is bound to another enclave");
+    }
+    if (box.finalized) {
+      throw new SubmitError(409, "already_finalized", "the PocBox is already finalized");
+    }
+    this.checkCiphertext(ciphertext, boxId);
+    await this.requireSponsorGas();
+
+    return this.walrusLock.run(async () => {
+      let record = this.state.jobs[jobIdText];
+      if (record?.finalized === true) {
+        throw new SubmitError(409, "already_finalized", "this job already has its PoC on Walrus");
+      }
+      if (record !== undefined && (record.boxId !== boxId || record.sender !== sender)) {
+        throw new SubmitError(409, "job_bound", "this job is already bound to another box");
+      }
+      if (record === undefined) {
+        this.reserveDaily(client);
+        record = { boxId, sender, finalized: false };
+        this.state.jobs[jobIdText] = record;
+        this.persist();
+      }
+      const current = record;
+
+      let uploaded: Extract<StoredBlobStep, { step: "uploaded" }>;
+      try {
+        uploaded = await this.chain.storeBlob({
+          ciphertext,
+          owner: sender,
+          resume: current.step,
+          onStep: (step) => {
+            current.step = step;
+            this.persist();
+          },
+          signal: AbortSignal.timeout(this.limits.walrusTimeoutMs),
+        });
+      } catch (err) {
+        if (err instanceof SubmitError) throw err;
+        throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the PoC; retry with the same file");
+      }
+
+      const txBytes = await upstream(
+        () => this.chain.buildFinalizeTx({ sender, boxId, jobId, uploaded }),
+        "sui_unavailable",
+        "Sui is not reachable; retry",
+      );
+      this.issue(txBytes, { kind: "finalize", sender, jobId: jobIdText });
+      return { txBytes: toBase64(txBytes), blobId: uploaded.blobId };
+    });
+  }
+
+  async execute(body: Record<string, unknown>): Promise<ExecuteResponse> {
+    const txBytes = parseBase64(body.txBytes, "txBytes");
+    const senderSignature = parseSignature(body.senderSignature, "senderSignature");
+    const tx = this.pending.peek(txBytes);
+    if (tx === null) {
+      throw new SubmitError(400, "unknown_tx", "these bytes were not issued by this server or have expired");
+    }
+
+    let result: ExecutedTx;
+    try {
+      result = await this.chain.executeSponsored(txBytes, senderSignature);
+    } catch {
+      throw new SubmitError(502, "not_executed", "Sui did not accept the transaction; check the signature and retry");
+    }
+    this.pending.consume(txBytes);
+    if (!result.success) {
+      throw new SubmitError(422, "tx_failed", `the transaction failed on chain: ${result.digest}`);
+    }
+
+    if (tx.kind === "finalize" && tx.jobId !== undefined) {
+      const record = this.state.jobs[tx.jobId];
+      if (record !== undefined) {
+        record.finalized = true;
+        this.persist();
+      }
+      return { digest: result.digest };
+    }
+    if (result.createdBoxId === null) {
+      throw new SubmitError(502, "no_box", `the transaction did not create a PocBox: ${result.digest}`);
+    }
+    return { digest: result.digest, boxId: result.createdBoxId };
+  }
+
+  private checkCiphertext(ciphertext: Uint8Array, boxId: string): void {
+    let parsed: ReturnType<typeof EncryptedObject.parse>;
+    try {
+      parsed = EncryptedObject.parse(ciphertext);
+    } catch {
+      throw new SubmitError(400, "bad_ciphertext", "the PoC is not a Seal ciphertext");
+    }
+    if (normalizeSuiAddress(parsed.packageId) !== normalizeSuiAddress(this.chain.pocBoxPackageId)) {
+      throw new SubmitError(400, "bad_ciphertext", "the PoC is not encrypted under the PocBox policy");
+    }
+    const boxHex = boxId.slice(2).toLowerCase();
+    const id = parsed.id.toLowerCase();
+    if (id.length <= boxHex.length || !id.startsWith(boxHex)) {
+      throw new SubmitError(400, "bad_ciphertext", "the PoC is not encrypted for this PocBox");
+    }
+    const allowed = new Set(this.chain.sealKeyServerIds.map((id) => normalizeSuiAddress(id)));
+    const services = parsed.services.map(([serverId]) => normalizeSuiAddress(serverId));
+    if (parsed.threshold !== this.chain.sealThreshold || services.some((serverId) => !allowed.has(serverId))) {
+      throw new SubmitError(400, "bad_ciphertext", "the PoC is not encrypted to the evaluator's key servers");
+    }
+  }
+
+  private async requireSponsorGas(): Promise<void> {
+    const hasGas = await upstream(() => this.chain.sponsorHasGas(), "sui_unavailable", "Sui is not reachable; retry");
+    if (!hasGas) {
+      throw new SubmitError(503, "sponsor_empty", "submissions are paused; try again later");
+    }
+  }
+
+  private reserveDaily(client: string): void {
+    const day = utcDay(this.now());
+    if (this.state.day !== day) {
+      const fresh = emptyState(day);
+      this.state.day = day;
+      this.state.total = fresh.total;
+      this.state.perClient = fresh.perClient;
+    }
+    const used = this.state.perClient[client] ?? 0;
+    if (this.state.total >= this.limits.dailyTotal || used >= this.limits.dailyPerClient) {
+      throw new SubmitError(429, "limit_reached", "the daily submission limit is reached; try again tomorrow");
+    }
+    this.state.total += 1;
+    this.state.perClient[client] = used + 1;
+    this.persist();
+  }
+
+  private issue(txBytes: Uint8Array, tx: Parameters<PendingTxs["issue"]>[1]): void {
+    if (!this.pending.issue(txBytes, tx)) {
+      throw new SubmitError(503, "busy", "too many submissions in progress; try again in a few minutes");
+    }
+  }
+
+  private persist(): void {
+    this.store.save(this.state);
+  }
+}

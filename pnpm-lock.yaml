@@ -26,6 +26,21 @@ importers:
 
   apps/web:
     dependencies:
+      '@arcadiasystems/morse-sdk':
+        specifier: 0.12.0
+        version: 0.12.0(@mysten/seal@1.5.4(@mysten/sui@2.39.1(typescript@6.0.3)))(@mysten/sui@2.39.1(typescript@6.0.3))(@mysten/walrus@1.2.39(@mysten/sui@2.39.1(typescript@6.0.3)))
+      '@blindpoc/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@mysten/seal':
+        specifier: 1.5.4
+        version: 1.5.4(@mysten/sui@2.39.1(typescript@6.0.3))
+      '@mysten/sui':
+        specifier: 2.39.1
+        version: 2.39.1(typescript@6.0.3)
+      '@mysten/walrus':
+        specifier: 1.2.39
+        version: 1.2.39(@mysten/sui@2.39.1(typescript@6.0.3))
       next:
         specifier: 16.5.1
         version: 16.5.1(@types/node@24.19.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
