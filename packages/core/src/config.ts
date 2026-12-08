@@ -82,6 +82,12 @@ export interface HostOperationalConfig {
   readonly arcStartBlock: bigint;
   readonly httpTimeoutMs: number;
   readonly clockSkewRetryDelayMs: number;
+  /** Walrus epochs a PoC blob must still have left when it is evaluated. */
+  readonly pocBlobMinEpochsLeft: number;
+  /** Walrus epochs each public verdict is stored for. */
+  readonly verdictBlobEpochs: number;
+  /** Most verdicts the host publishes to Walrus per UTC day. */
+  readonly maxDailyVerdicts: number;
 }
 
 export interface EnvironmentConfig {
@@ -355,6 +361,17 @@ export function loadEnvironmentConfig(
         optionalTrimmed(env, "SEAL_CLOCK_SKEW_WAIT_MS"),
         5500,
         "SEAL_CLOCK_SKEW_WAIT_MS",
+      ),
+      pocBlobMinEpochsLeft: parsePositiveInt(
+        optionalTrimmed(env, "POC_BLOB_MIN_EPOCHS_LEFT"),
+        2,
+        "POC_BLOB_MIN_EPOCHS_LEFT",
+      ),
+      verdictBlobEpochs: parsePositiveInt(optionalTrimmed(env, "VERDICT_BLOB_EPOCHS"), 30, "VERDICT_BLOB_EPOCHS"),
+      maxDailyVerdicts: parsePositiveInt(
+        optionalTrimmed(env, "HOST_MAX_DAILY_VERDICTS"),
+        50,
+        "HOST_MAX_DAILY_VERDICTS",
       ),
     },
   };

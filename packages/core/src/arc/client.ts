@@ -395,6 +395,20 @@ export class ArcReadClient {
     return res as boolean;
   }
 
+  /** `keccak256(abi.encode(pass, verdictHash))` of the job's final verdict, or zero before it. */
+  async getSettledKey(jobId: bigint): Promise<Hex> {
+    const res = await this.publicClient.readContract({
+      address: this.config.blindEvaluatorAddress,
+      abi: BLIND_EVALUATOR_ABI,
+      functionName: "settledKey",
+      args: [jobId],
+    });
+    if (typeof res !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(res)) {
+      throw new ArcClientError("settledKey returned an invalid value");
+    }
+    return res.toLowerCase() as Hex;
+  }
+
   async getPoolCreatedLogs(fromBlock: bigint, toBlock: bigint): Promise<readonly PoolCreatedEvent[]> {
     const logs = await this.getChunkedLogs(
       this.config.bountyPoolAddress,

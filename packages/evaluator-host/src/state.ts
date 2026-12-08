@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import type { VerdictArtifact } from "@blindpoc/core";
 import type { Hex } from "viem";
 
 export interface PendingVoteRecord {
@@ -31,6 +32,16 @@ export interface DailySpendRecord {
   readonly spentWei: string;
 }
 
+export interface PublishedVerdictRecord {
+  readonly blobId: string;
+  readonly blobObjectId: string;
+}
+
+export interface DailyCountRecord {
+  readonly dateUtc: string;
+  readonly count: number;
+}
+
 export interface HostState {
   lastScannedBlock: string;
   readonly activeJobIds: string[];
@@ -40,6 +51,10 @@ export interface HostState {
   readonly pendingVotes: Record<string, PendingVoteRecord>;
   readonly completedJobs: Record<string, CompletedJobRecord>;
   dailySpend: DailySpendRecord;
+  /** Signed verdicts waiting to be published on Walrus once Arc settles them. */
+  readonly unpublishedVerdicts: Record<string, VerdictArtifact>;
+  readonly publishedVerdicts: Record<string, PublishedVerdictRecord>;
+  dailyVerdicts: DailyCountRecord;
 }
 
 export function utcDateKey(now: Date = new Date()): string {
@@ -58,6 +73,9 @@ export function createInitialHostState(startBlock: bigint, now: Date = new Date(
       dateUtc: utcDateKey(now),
       spentWei: "0",
     },
+    unpublishedVerdicts: {},
+    publishedVerdicts: {},
+    dailyVerdicts: { dateUtc: utcDateKey(now), count: 0 },
   };
 }
 
@@ -167,6 +185,54 @@ export async function loadHostState(
       ? { dateUtc: parsed.dailySpend.dateUtc, spentWei: parsed.dailySpend.spentWei }
       : { dateUtc: utcDateKey(), spentWei: "0" };
 
+  const unpublishedVerdicts: Record<string, VerdictArtifact> = {};
+  if (isRecord(parsed.unpublishedVerdicts)) {
+    for (const [jobId, val] of Object.entries(parsed.unpublishedVerdicts)) {
+      if (
+        isRecord(val) &&
+        val.version === 1 &&
+        typeof val.chainId === "number" &&
+        typeof val.verifyingContract === "string" &&
+        typeof val.jobId === "string" &&
+        typeof val.deliverable === "string" &&
+        typeof val.descriptionHash === "string" &&
+        typeof val.verdictJson === "string" &&
+        typeof val.verdictHash === "string" &&
+        typeof val.signature === "string"
+      ) {
+        unpublishedVerdicts[jobId] = {
+          version: 1,
+          chainId: val.chainId,
+          verifyingContract: val.verifyingContract as Hex,
+          jobId: val.jobId,
+          deliverable: val.deliverable as Hex,
+          descriptionHash: val.descriptionHash as Hex,
+          verdictJson: val.verdictJson,
+          verdictHash: val.verdictHash as Hex,
+          signature: val.signature as Hex,
+        };
+      }
+    }
+  }
+
+  const publishedVerdicts: Record<string, PublishedVerdictRecord> = {};
+  if (isRecord(parsed.publishedVerdicts)) {
+    for (const [jobId, val] of Object.entries(parsed.publishedVerdicts)) {
+      if (isRecord(val) && typeof val.blobId === "string" && typeof val.blobObjectId === "string") {
+        publishedVerdicts[jobId] = { blobId: val.blobId, blobObjectId: val.blobObjectId };
+      }
+    }
+  }
+
+  const dailyVerdicts: DailyCountRecord =
+    isRecord(parsed.dailyVerdicts) &&
+    typeof parsed.dailyVerdicts.dateUtc === "string" &&
+    typeof parsed.dailyVerdicts.count === "number" &&
+    Number.isSafeInteger(parsed.dailyVerdicts.count) &&
+    parsed.dailyVerdicts.count >= 0
+      ? { dateUtc: parsed.dailyVerdicts.dateUtc, count: parsed.dailyVerdicts.count }
+      : { dateUtc: utcDateKey(), count: 0 };
+
   return {
     lastScannedBlock,
     activeJobIds,
@@ -175,6 +241,9 @@ export async function loadHostState(
     pendingVotes,
     completedJobs,
     dailySpend,
+    unpublishedVerdicts,
+    publishedVerdicts,
+    dailyVerdicts,
   };
 }
 

@@ -69,3 +69,11 @@ export {
   type SuiPocCandidate,
   type SuiPocSourceDeps,
 } from "./sui-poc-source.ts";
+export {
+  checkPocBlobDurability,
+  type BlobDurability,
+  type BlobDurabilityDeps,
+  type BlobDurabilitySuiReader,
+  type BlobDurabilityWalrusReader,
+} from "./poc-blob-durability.ts";
+export { createWalrusVerdictPublisher, type VerdictPublisher } from "./verdict-publisher.ts";

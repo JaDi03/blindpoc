@@ -6,7 +6,7 @@ import {
   type ArcPublicClientLike,
 } from "@blindpoc/core";
 import { morseConfig } from "@arcadiasystems/morse-sdk";
-import { DefaultWalrusReadAdapter } from "@arcadiasystems/morse-sdk";
+import { DefaultWalrusReadAdapter, DefaultWalrusWriteAdapter } from "@arcadiasystems/morse-sdk";
 import { decodeEd25519SuiKey } from "./sui-key.ts";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction, coinWithBalance } from "@mysten/sui/transactions";
@@ -18,6 +18,10 @@ import { createConsoleLogger } from "./logger.ts";
 import { SealCliKeyFetcher } from "./seal-fetcher.ts";
 import { EvaluatorHostService } from "./service.ts";
 import { SuiWalrusPocSource } from "./sui-poc-source.ts";
+import { createWalrusVerdictPublisher, type VerdictPublisher } from "./verdict-publisher.ts";
+
+// most SUI (in MIST) the upload relay may take as its tip for one verdict
+const UPLOAD_RELAY_MAX_TIP_MIST = 10_000_000;
 
 async function main(): Promise<void> {
   const logger = createConsoleLogger();
@@ -87,6 +91,8 @@ async function main(): Promise<void> {
   const pocSource = SuiWalrusPocSource.fromSuiGrpcClient(suiClient, {
     network: config.sui.network,
     pocBoxPackageId: config.sui.pocBoxPackageId,
+    minBlobEpochsLeft: config.host.pocBlobMinEpochsLeft,
+    logger,
   });
   const specWalrusReader = DefaultWalrusReadAdapter.fromConfig({
     network: config.sui.network,
@@ -95,6 +101,7 @@ async function main(): Promise<void> {
 
   const sponsorKeyRaw = process.env.SUI_GAS_SPONSOR_SECRET_KEY?.trim();
   let handoverSponsor: SuiGasSponsor | undefined;
+  let verdictPublisher: VerdictPublisher | undefined;
   if (sponsorKeyRaw !== undefined && sponsorKeyRaw !== "") {
     const sponsorSigner = decodeEd25519SuiKey(sponsorKeyRaw, "SUI_GAS_SPONSOR_SECRET_KEY");
     const sponsorClient: SponsorSuiClientLike = {
@@ -126,6 +133,18 @@ async function main(): Promise<void> {
       },
     };
     handoverSponsor = new SuiGasSponsor(sponsorSigner, sponsorClient);
+    // the sponsor also pays the WAL and SUI of public verdicts
+    verdictPublisher = createWalrusVerdictPublisher(
+      DefaultWalrusWriteAdapter.fromConfig(
+        {
+          network: config.sui.network,
+          suiClient,
+          uploadRelay: { host: config.sui.walrusUploadRelayUrl, sendTip: { max: UPLOAD_RELAY_MAX_TIP_MIST } },
+        },
+        sponsorSigner,
+      ),
+      config.host.verdictBlobEpochs,
+    );
     if (handoverSponsor.address === enclaveIdentity.enclaveSuiAddress) {
       throw new Error("SUI_GAS_SPONSOR_SECRET_KEY must not be the enclave's Sui address");
     }
@@ -144,6 +163,7 @@ async function main(): Promise<void> {
     specWalrusReader,
     logger,
     ...(handoverSponsor === undefined ? {} : { handoverSponsor }),
+    ...(verdictPublisher === undefined ? {} : { verdictPublisher }),
   });
 
   const shutdown = async () => {

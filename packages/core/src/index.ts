@@ -32,6 +32,15 @@ export {
   type PublicVerdict,
   type SerializedVerdict,
 } from "./verdict.ts";
+export {
+  VERDICT_ARTIFACT_FIELDS,
+  VerdictArtifactError,
+  buildVerdictArtifact,
+  serializeVerdictArtifact,
+  settledKeyFor,
+  verifyVerdictArtifact,
+  type VerdictArtifact,
+} from "./verdict-artifact.ts";
 
 export {
   BLIND_EVALUATOR_HANDOVER_TYPES,

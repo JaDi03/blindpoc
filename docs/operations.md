@@ -116,6 +116,16 @@ Build the host and the EIF from the same commit: after pulling a new commit, reb
 A job that gets no vote before it expires pays the whitehat nothing, so keep the host down for
 less time than the shortest open job has left.
 
+The host only evaluates a PoC whose Walrus blob is certified, not deletable and stored for at
+least `POC_BLOB_MIN_EPOCHS_LEFT` more epochs (default 2; a testnet epoch is one day). Otherwise
+it logs `poc_blob_not_durable` with the reason and checks again on the next poll.
+
+Once Arc settles a verdict, the host stores it on Walrus as a public, signed record and logs
+`verdict_published` with its blob id. The sponsor key pays for it, so that account also needs WAL:
+convert some of its SUI with `walrus get-wal --context testnet` (Walrus CLI). `VERDICT_BLOB_EPOCHS`
+sets how long each record is stored and `HOST_MAX_DAILY_VERDICTS` caps how many are published per
+UTC day. Without WAL the log repeats `verdict_publish_failed`; votes and handovers are not affected.
+
 Gas is paid from `Coin<SUI>` objects. When the sponsor's SUI sits in its address balance, the
 host turns 0.2 SUI of it into a coin before the handover. If the whole balance is too low, the
 log repeats `handover_retry_later` until the sponsor is funded.
