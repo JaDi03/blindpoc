@@ -42,6 +42,8 @@ void it("R2-08: junk boxes finalized for a job are never read; only the box the 
         await Promise.resolve();
         return {
           events: ordered.map((b) => ({
+            eventType: `${PKG}::poc_box::PocBoxFinalized`,
+            transactionDigest: "FinalizeDigest",
             json: { box_id: b, job_id: "7", blob_id: [...blobBytesOf(b)], enclave: ENCLAVE_SUI },
           })),
           hasNextPage: false,
@@ -56,6 +58,7 @@ void it("R2-08: junk boxes finalized for a job are never read; only the box the 
             type: `${PKG}::poc_box::PocBox`,
             owner: { $kind: "Shared" as const, Shared: { initialSharedVersion: "1" } },
             json: {
+              creator: `0x${"c7".repeat(32)}`,
               enclave: ENCLAVE_SUI,
               job_id: "7",
               blob_id: blobBytesOf(objectId as Hex).toString("base64"),
@@ -72,6 +75,7 @@ void it("R2-08: junk boxes finalized for a job are never read; only the box the 
       },
     },
     pocBoxPackageId: PKG,
+    checkBlobDurability: async () => Promise.resolve({ durable: true, blobObjectId: "0x1", endEpoch: 9 }),
   });
 
   const candidates = await source.findCandidatesForJob({
@@ -79,6 +83,7 @@ void it("R2-08: junk boxes finalized for a job are never read; only the box the 
     boxId: real,
     enclaveSuiAddress: ENCLAVE_SUI,
     usedFileIds: {},
+    requireDurableBlob: true,
   });
   assert.deepEqual(
     candidates.map((c) => c.fileId),

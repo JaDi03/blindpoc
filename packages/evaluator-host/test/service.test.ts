@@ -548,6 +548,7 @@ function makeConfig(stateFilePath: string, enclaveBaseUrl: string, maxDailySpend
       arcStartBlock: 0n,
       httpTimeoutMs: 5000,
       clockSkewRetryDelayMs: 5,
+      pocBlobMinEpochsLeft: 2,
     },
   };
 }
@@ -1443,12 +1444,15 @@ void describe("EvaluatorHostService", () => {
     }).toBytes();
 
     const source = new SuiWalrusPocSource({
+      checkBlobDurability: async () => Promise.resolve({ durable: true, blobObjectId: "0x1", endEpoch: 9 }),
       suiClient: {
         async listEvents() {
           await Promise.resolve();
           return {
             events: [
               {
+                eventType: `${pocBoxPkg}::poc_box::PocBoxFinalized`,
+                transactionDigest: "FinalizeDigest",
                 json: {
                   box_id: FILE_ID_1,
                   job_id: "7",
@@ -1458,6 +1462,8 @@ void describe("EvaluatorHostService", () => {
               },
               {
                 // R2-01 Attack 2: copycat opens job 8 with FILE_ID_2 pointing to victim's blob.
+                eventType: `${pocBoxPkg}::poc_box::PocBoxFinalized`,
+                transactionDigest: "CopycatFinalizeDigest",
                 json: {
                   box_id: FILE_ID_2,
                   job_id: "8",
@@ -1478,6 +1484,7 @@ void describe("EvaluatorHostService", () => {
               type: `${pocBoxPkg}::poc_box::PocBox`,
               owner: { $kind: "Shared" as const, Shared: { initialSharedVersion: "777" } },
               json: {
+                creator: `0x${"c7".repeat(32)}`,
                 enclave: ENCLAVE_SUI,
                 job_id: boundJob,
                 blob_id: Buffer.from(blobBytes).toString("base64"),
@@ -1499,7 +1506,7 @@ void describe("EvaluatorHostService", () => {
       jobId: 7n,
       boxId: FILE_ID_1,
       enclaveSuiAddress: ENCLAVE_SUI,
-      usedFileIds: {},
+      usedFileIds: {},      requireDurableBlob: true,
     });
     assert.equal(candidates.length, 1);
     const firstCandidate = candidates[0];
@@ -1513,7 +1520,7 @@ void describe("EvaluatorHostService", () => {
       jobId: 8n,
       boxId: FILE_ID_2,
       enclaveSuiAddress: ENCLAVE_SUI,
-      usedFileIds: {},
+      usedFileIds: {},      requireDurableBlob: true,
     });
     assert.equal(copycatCandidates.length, 0);
 
@@ -1699,6 +1706,7 @@ async function makeHandoverService(
   const chainState = makeHandoverChain();
   const { arcRead, arcWrite } = makeMockArc(chainState, cfg.arc);
   const { logger, lines } = makeCapturedLogger();
+  const durabilityRequired: boolean[] = [];
   const svc = new EvaluatorHostService({
     config: cfg,
     enclaveIdentity: makeIdentity(evmAddr),
@@ -1707,27 +1715,34 @@ async function makeHandoverService(
     enclaveClient: new EnclaveHttpClient(cfg.host.enclaveBaseUrl, 5000),
     sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
     pocSource: {
-      findCandidatesForJob: async () =>
-        Promise.resolve([
+      findCandidatesForJob: async (q) => {
+        durabilityRequired.push(q.requireDurableBlob);
+        return Promise.resolve([
           { fileId: FILE_ID_1, initialSharedVersion: 123, sealId: SEAL_ID_1, encryptedPocHex: ENCRYPTED_POC_HEX },
-        ]),
+        ]);
+      },
     },
     specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
     logger,
     ...(sponsor === undefined ? {} : { handoverSponsor: sponsor }),
     sleep: async () => Promise.resolve(),
   });
-  return { svc, enclave, chainState, statePath, cfg, lines };
+  return { svc, enclave, chainState, statePath, cfg, lines, durabilityRequired };
 }
 
 void describe("EvaluatorHostService handover after payment", () => {
   void it("hands the paid PoC over once, with the sponsor's gas, and records the Sui digest", async () => {
     const sponsor = makeFakeSponsor();
-    const { svc, enclave, chainState, statePath, cfg, lines } = await makeHandoverService({ pass: true }, sponsor);
+    const { svc, enclave, chainState, statePath, cfg, lines, durabilityRequired } = await makeHandoverService(
+      { pass: true },
+      sponsor,
+    );
     try {
       await svc.pollOnce();
       assert.deepEqual(chainState.releaseTxCalls, [7n]);
       assert.equal(enclave.handoverBodies.length, 1);
+      // the blob is checked before evaluating, never before handing a paid PoC over
+      assert.deepEqual(durabilityRequired, [true, false]);
       const body = enclave.handoverBodies[0];
       assert.equal(body?.jobId, "7");
       assert.equal(body.fileId, FILE_ID_1);

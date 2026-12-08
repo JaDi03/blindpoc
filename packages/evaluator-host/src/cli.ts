@@ -87,6 +87,8 @@ async function main(): Promise<void> {
   const pocSource = SuiWalrusPocSource.fromSuiGrpcClient(suiClient, {
     network: config.sui.network,
     pocBoxPackageId: config.sui.pocBoxPackageId,
+    minBlobEpochsLeft: config.host.pocBlobMinEpochsLeft,
+    logger,
   });
   const specWalrusReader = DefaultWalrusReadAdapter.fromConfig({
     network: config.sui.network,

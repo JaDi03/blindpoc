@@ -7,9 +7,14 @@ import { SUI_TESTNET_DEFAULTS } from "@blindpoc/core";
 import { EncryptedObject } from "@mysten/seal";
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
+import { WalrusClient } from "@mysten/walrus";
 import { bytesToHex, type Hex } from "viem";
+import type { HostLogger } from "./logger.ts";
+import { checkPocBlobDurability, type BlobDurability } from "./poc-blob-durability.ts";
 
 export const MAX_ENCRYPTED_POC_BYTES = 256 * 1024;
+/** Pages of the box creator's events read to find its `finalize`; each page holds up to 50. */
+const MAX_CREATOR_EVENT_PAGES = 10;
 
 export interface SuiPocCandidate {
   readonly fileId: string;
@@ -24,6 +29,8 @@ export interface PocSource {
     readonly boxId: string;
     readonly enclaveSuiAddress: string;
     readonly usedFileIds: Readonly<Record<string, string>>;
+    /** False after payment: a paid PoC is always handed over, however long its blob has left. */
+    readonly requireDurableBlob: boolean;
   }): Promise<readonly SuiPocCandidate[]>;
   listFinalizedBoxBindings?(enclaveSuiAddress: string): Promise<Readonly<Record<string, string>>>;
 }
@@ -40,11 +47,15 @@ export interface SuiPocGrpcLike {
     } | null;
   }>;
   listEvents(input: {
-    readonly filter: { readonly eventType: string };
+    readonly filter: { readonly eventType: string } | { readonly sender: string };
     readonly limit?: number;
     readonly after?: string;
   }): Promise<{
-    readonly events: readonly { readonly json: Record<string, unknown> | null }[];
+    readonly events: readonly {
+      readonly json: Record<string, unknown> | null;
+      readonly eventType?: string;
+      readonly transactionDigest?: string;
+    }[];
     readonly hasNextPage: boolean;
     readonly endCursor: string | null;
   }>;
@@ -54,6 +65,12 @@ export interface SuiPocSourceDeps {
   readonly suiClient: SuiPocGrpcLike;
   readonly walrusReader: Pick<WalrusReadAdapter, "readBlob">;
   readonly pocBoxPackageId: string;
+  /** Says whether the box's blob is certified, not deletable and stored long enough. */
+  readonly checkBlobDurability: (params: {
+    readonly finalizeTransaction: string;
+    readonly blobId: string;
+  }) => Promise<BlobDurability>;
+  readonly logger?: HostLogger;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -131,22 +148,29 @@ export class SuiWalrusPocSource implements PocSource {
   readonly suiClient: SuiPocSourceDeps["suiClient"];
   readonly walrusReader: SuiPocSourceDeps["walrusReader"];
   readonly pocBoxPackageId: string;
+  readonly checkBlobDurability: SuiPocSourceDeps["checkBlobDurability"];
+  readonly logger: HostLogger | undefined;
 
   constructor(deps: SuiPocSourceDeps) {
     this.suiClient = deps.suiClient;
     this.walrusReader = deps.walrusReader;
     this.pocBoxPackageId = normalizeSuiAddress(deps.pocBoxPackageId);
+    this.checkBlobDurability = deps.checkBlobDurability;
+    this.logger = deps.logger;
   }
 
   static fromSuiGrpcClient(
     suiClient: SuiGrpcClient,
-    options?: {
+    options: {
       readonly network?: "testnet" | "mainnet";
       readonly pocBoxPackageId?: string;
+      readonly minBlobEpochsLeft: number;
+      readonly logger?: HostLogger;
     },
   ): SuiWalrusPocSource {
-    const net = options?.network ?? "testnet";
-    const pkg = options?.pocBoxPackageId ?? SUI_TESTNET_DEFAULTS.pocBoxPackageId;
+    const net = options.network ?? "testnet";
+    const pkg = options.pocBoxPackageId ?? SUI_TESTNET_DEFAULTS.pocBoxPackageId;
+    const walrus = new WalrusClient({ network: net, suiClient });
     return new SuiWalrusPocSource({
       suiClient,
       walrusReader: DefaultWalrusReadAdapter.fromConfig({
@@ -154,7 +178,36 @@ export class SuiWalrusPocSource implements PocSource {
         suiClient,
       }),
       pocBoxPackageId: pkg,
+      checkBlobDurability: async (params) =>
+        checkPocBlobDurability({ sui: suiClient, walrus, minEpochsLeft: options.minBlobEpochsLeft }, params),
+      ...(options.logger === undefined ? {} : { logger: options.logger }),
     });
+  }
+
+  /**
+   * Finds the transaction that finalized `boxId` from the box creator's own events. Only a
+   * successful `finalize` by the creator emits `PocBoxFinalized`, and nobody else can send events
+   * as the creator, so a third party cannot point this at another transaction.
+   */
+  private async findFinalizeTransaction(creator: string, boxId: string): Promise<string | null> {
+    const finalizedType = `${this.pocBoxPackageId}::poc_box::PocBoxFinalized`;
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_CREATOR_EVENT_PAGES; page += 1) {
+      const res = await this.suiClient.listEvents({
+        filter: { sender: normalizeSuiAddress(creator) },
+        limit: 50,
+        ...(cursor === null ? {} : { after: cursor }),
+      });
+      for (const ev of res.events) {
+        if (typeof ev.eventType !== "string" || normalizeMoveType(ev.eventType) !== finalizedType) continue;
+        if (!isRecord(ev.json) || typeof ev.json.box_id !== "string") continue;
+        if (normalizeSuiAddress(ev.json.box_id) !== boxId) continue;
+        if (typeof ev.transactionDigest === "string") return ev.transactionDigest;
+      }
+      if (!res.hasNextPage || res.endCursor === null) break;
+      cursor = res.endCursor;
+    }
+    return null;
   }
 
   async listFinalizedBoxBindings(enclaveSuiAddress: string): Promise<Readonly<Record<string, string>>> {
@@ -193,6 +246,7 @@ export class SuiWalrusPocSource implements PocSource {
     readonly boxId: string;
     readonly enclaveSuiAddress: string;
     readonly usedFileIds: Readonly<Record<string, string>>;
+    readonly requireDurableBlob: boolean;
   }): Promise<readonly SuiPocCandidate[]> {
     const enclaveAddr = normalizeSuiAddress(params.enclaveSuiAddress);
     const expectedBoxType = `${this.pocBoxPackageId}::poc_box::PocBox`;
@@ -224,6 +278,27 @@ export class SuiWalrusPocSource implements PocSource {
       const blobBytes = parseOptionalByteVector(obj.json.blob_id, 32);
       if (blobBytes === null) continue;
       const blobId = blobBytesToWalrusId(blobBytes);
+
+      // the owner pays for this PoC, so its blob must not be deletable or expire soon after
+      if (params.requireDurableBlob) {
+        const finalizeTransaction =
+          typeof obj.json.creator === "string"
+            ? await this.findFinalizeTransaction(obj.json.creator, boxId)
+            : null;
+        const durability =
+          finalizeTransaction === null
+            ? ({ durable: false, reason: "finalize event of the box not found" } as const)
+            : await this.checkBlobDurability({ finalizeTransaction, blobId });
+        if (!durability.durable) {
+          this.logger?.warn({
+            event: "poc_blob_not_durable",
+            jobId: params.jobId.toString(),
+            fileId: boxId,
+            message: durability.reason,
+          });
+          continue;
+        }
+      }
 
       const encryptedBytes = await this.walrusReader.readBlob(blobId);
       if (encryptedBytes.byteLength === 0 || encryptedBytes.byteLength > MAX_ENCRYPTED_POC_BYTES) {

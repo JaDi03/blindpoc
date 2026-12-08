@@ -509,6 +509,7 @@ export class EvaluatorHostService {
       boxId,
       enclaveSuiAddress: this.enclaveIdentity.enclaveSuiAddress,
       usedFileIds: state.usedFileIds,
+      requireDurableBlob: true,
     });
 
     if (candidates.length === 0) {
@@ -668,6 +669,7 @@ export class EvaluatorHostService {
       boxId,
       enclaveSuiAddress,
       usedFileIds: {},
+      requireDurableBlob: false,
     });
     if (candidate === undefined) {
       throw new EnclaveRejectedError("PocBox of the paid job was not found");
