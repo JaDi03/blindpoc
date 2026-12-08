@@ -1,0 +1,23 @@
+# Evaluator host next to the Nitro Enclave: polls Arc, asks the enclave for verdicts, votes,
+# releases and hands paid PoCs over. Paths match the Amazon Linux 2023 layout in docs/operations.md.
+[Unit]
+Description=BlindPoC evaluator host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/home/ec2-user/blindpoc/packages/evaluator-host
+EnvironmentFile=/home/ec2-user/blindpoc-host.env
+Environment=PATH=/home/ec2-user/.cargo/bin:/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/node dist/cli.js
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target
