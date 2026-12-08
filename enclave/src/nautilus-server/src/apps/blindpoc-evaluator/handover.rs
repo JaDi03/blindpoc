@@ -59,6 +59,8 @@ pub struct HandoverRequest {
     pub gas_objects: Vec<GasObjectInput>,
     pub gas_price: u64,
     pub gas_budget: u64,
+    /// Last Sui epoch in which the signed transaction may execute.
+    pub expiration_epoch: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +85,7 @@ pub fn build_add_client_transaction(
     gas_objects: Vec<ObjectReference>,
     gas_price: u64,
     gas_budget: u64,
+    expiration_epoch: u64,
 ) -> Result<Transaction, EnclaveError> {
     let box_input = Input::Shared {
         object_id: box_id,
@@ -117,7 +120,7 @@ pub fn build_add_client_transaction(
             price: gas_price,
             budget: gas_budget,
         },
-        expiration: TransactionExpiration::None,
+        expiration: TransactionExpiration::Epoch(expiration_epoch),
     })
 }
 
@@ -327,6 +330,7 @@ pub async fn handover_with_deps(
         gas_objects,
         request.gas_price,
         request.gas_budget,
+        request.expiration_epoch,
     )?;
     let tx_bytes = bcs::to_bytes(&tx).map_err(|_| {
         EnclaveError::GenericError("Failed to serialize Sui transaction".to_string())

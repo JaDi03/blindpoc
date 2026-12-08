@@ -93,6 +93,7 @@ impl IntoResponse for EnclaveError {
     fn into_response(self) -> Response {
         let (status, error_message) = match self {
             EnclaveError::GenericError(e) => (StatusCode::BAD_REQUEST, e),
+            EnclaveError::UpstreamError(e) => (StatusCode::SERVICE_UNAVAILABLE, e),
         };
         let body = Json(json!({
             "error": error_message,
@@ -105,12 +106,14 @@ impl IntoResponse for EnclaveError {
 #[derive(Debug)]
 pub enum EnclaveError {
     GenericError(String),
+    /// A dependency the enclave calls (such as the Arc RPC) failed; the caller may retry.
+    UpstreamError(String),
 }
 
 impl fmt::Display for EnclaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EnclaveError::GenericError(e) => write!(f, "{e}"),
+            EnclaveError::GenericError(e) | EnclaveError::UpstreamError(e) => write!(f, "{e}"),
         }
     }
 }

@@ -1140,6 +1140,7 @@ fn handover_test_fixture() -> (
         }],
         gas_price: 1_000,
         gas_budget: 10_000_000,
+        expiration_epoch: 1_234,
     };
 
     let job = arc::OnchainJob {
@@ -1214,6 +1215,10 @@ async fn test_handover_happy_path_and_tx_verification() {
     assert_eq!(tx.gas_payment.price, 1_000);
     assert_eq!(tx.gas_payment.budget, 10_000_000);
     assert_eq!(tx.gas_payment.objects.len(), 1);
+    assert_eq!(
+        tx.expiration,
+        sui_sdk_types::TransactionExpiration::Epoch(1_234)
+    );
 
     match &tx.kind {
         sui_sdk_types::TransactionKind::ProgrammableTransaction(ptb) => {
@@ -1674,6 +1679,7 @@ async fn test_http_handover_route_rejects_unknown_fields_and_invalid_request() {
             "gasObjects": [],
             "gasPrice": 1000,
             "gasBudget": 1000000,
+            "expirationEpoch": 1,
             "extra": 1
         }))
         .send()
@@ -1703,7 +1709,8 @@ async fn test_http_handover_route_rejects_unknown_fields_and_invalid_request() {
                 "digest": sui_sdk_types::Digest::new([0x11; 32]).to_string()
             }],
             "gasPrice": 1000,
-            "gasBudget": 1000000
+            "gasBudget": 1000000,
+            "expirationEpoch": 1
         }))
         .send()
         .await
@@ -1724,4 +1731,25 @@ async fn test_live_arc_testnet_get_job_1() {
         .expect("live getJob(1) on Arc Testnet must succeed");
     assert_eq!(job.id, U256::from(1u64));
     assert!(!job.description.is_empty());
+}
+
+#[tokio::test]
+async fn test_arc_rpc_transport_failure_is_retryable_503() {
+    use arc::ArcRpcClient;
+    use axum::response::IntoResponse;
+
+    // Nothing listens on https://localhost here, so the request fails in transport.
+    let client = arc::HttpArcRpcClient::new("localhost").expect("valid host");
+    let err = client
+        .get_job([0u8; 20], U256::from(1u64))
+        .await
+        .expect_err("unreachable RPC must fail");
+    assert!(matches!(err, EnclaveError::UpstreamError(_)));
+    assert_eq!(
+        err.into_response().status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let rejected = EnclaveError::GenericError("rejected".to_string()).into_response();
+    assert_eq!(rejected.status(), axum::http::StatusCode::BAD_REQUEST);
 }
