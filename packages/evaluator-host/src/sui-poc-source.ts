@@ -1,19 +1,15 @@
 import {
   DefaultWalrusReadAdapter,
-  RpcRecipientFilesReader,
-  buildRecipientFileEventTypes,
-  morseConfig,
-  type NetworkConfig,
+  toWalrusBlobId,
   type WalrusReadAdapter,
 } from "@arcadiasystems/morse-sdk";
+import { SUI_TESTNET_DEFAULTS } from "@blindpoc/core";
 import { EncryptedObject } from "@mysten/seal";
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
-import { formatJobFileName } from "@blindpoc/core";
 import { bytesToHex, type Hex } from "viem";
 
 export const MAX_ENCRYPTED_POC_BYTES = 256 * 1024;
-export const MAX_FILE_CANDIDATES_PER_JOB = 5;
 
 export interface SuiPocCandidate {
   readonly fileId: string;
@@ -25,16 +21,24 @@ export interface SuiPocCandidate {
 export interface PocSource {
   findCandidatesForJob(params: {
     readonly jobId: bigint;
+    readonly boxId: string;
     readonly enclaveSuiAddress: string;
     readonly usedFileIds: Readonly<Record<string, string>>;
   }): Promise<readonly SuiPocCandidate[]>;
+  listFinalizedBoxBindings?(enclaveSuiAddress: string): Promise<Readonly<Record<string, string>>>;
 }
 
 export interface SuiPocGrpcLike {
   getObject(input: {
     readonly objectId: string;
     readonly include?: { readonly json?: boolean };
-  }): Promise<{ readonly object?: { readonly owner?: unknown } | null }>;
+  }): Promise<{
+    readonly object?: {
+      readonly type?: string;
+      readonly owner?: unknown;
+      readonly json?: Record<string, unknown> | null | undefined;
+    } | null;
+  }>;
   listEvents(input: {
     readonly filter: { readonly eventType: string };
     readonly limit?: number;
@@ -49,16 +53,15 @@ export interface SuiPocGrpcLike {
 export interface SuiPocSourceDeps {
   readonly suiClient: SuiPocGrpcLike;
   readonly walrusReader: Pick<WalrusReadAdapter, "readBlob">;
-  readonly recipientFilesReader: Pick<
-    RpcRecipientFilesReader,
-    "getRecipientFile" | "getRecipientFileSealPrefix"
-  >;
-  readonly morseConfig: NetworkConfig;
-  readonly requireEnclaveOwner?: boolean;
+  readonly pocBoxPackageId: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeMoveType(rawType: string): string {
+  return rawType.replace(/0x[0-9a-fA-F]+/g, (addr) => normalizeSuiAddress(addr));
 }
 
 function extractInitialSharedVersion(owner: unknown): number | null {
@@ -71,127 +74,158 @@ function extractInitialSharedVersion(owner: unknown): number | null {
   return null;
 }
 
+function unwrapMoveOption(raw: unknown): unknown {
+  if (raw === null || raw === undefined) return null;
+  if (isRecord(raw) && Array.isArray(raw.vec)) {
+    return raw.vec.length === 1 ? raw.vec[0] : null;
+  }
+  return raw;
+}
+
+function parseUint256(raw: unknown): bigint | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) {
+    return BigInt(raw);
+  }
+  if (typeof raw === "string" && /^(?:0|[1-9][0-9]*)$/.test(raw)) {
+    return BigInt(raw);
+  }
+  return null;
+}
+
+function parseOptionalByteVector(raw: unknown, expectedLength: number): Uint8Array | null {
+  const inner = unwrapMoveOption(raw);
+  if (typeof inner === "string") {
+    const buf = Buffer.from(inner, "base64");
+    return buf.length === expectedLength ? new Uint8Array(buf) : null;
+  }
+  if (Array.isArray(inner) && inner.length === expectedLength) {
+    const out = new Uint8Array(expectedLength);
+    for (let i = 0; i < expectedLength; i += 1) {
+      const item: unknown = inner[i];
+      const n = typeof item === "string" ? Number(item) : item;
+      if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 255) {
+        return null;
+      }
+      out[i] = n;
+    }
+    return out;
+  }
+  return null;
+}
+
+function blobBytesToWalrusId(bytes: Uint8Array): ReturnType<typeof toWalrusBlobId> {
+  const b64url = Buffer.from(bytes)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return toWalrusBlobId(b64url);
+}
+
 /**
- * Discovers `RecipientFile` objects in Sui named `blindpoc-job-<jobId>` that include the verified
- * enclave Sui address, fetches the encrypted PoC blob from Walrus, and checks BCS `EncryptedObject`.
+ * Loads the `PocBox` a job's provider named on Arc, checks it is bound to `(jobId, enclaveSuiAddress)`, verifies
+ * `EncryptedObject.packageId === pocBoxPackageId` and that `EncryptedObject.id` starts with the
+ * 32-byte `boxId` (R2-01), and can rebuild `boxId -> jobId` bindings from chain state (R2-04).
  */
 export class SuiWalrusPocSource implements PocSource {
   readonly suiClient: SuiPocSourceDeps["suiClient"];
   readonly walrusReader: SuiPocSourceDeps["walrusReader"];
-  readonly recipientFilesReader: SuiPocSourceDeps["recipientFilesReader"];
-  readonly config: NetworkConfig;
-  readonly requireEnclaveOwner: boolean;
+  readonly pocBoxPackageId: string;
 
   constructor(deps: SuiPocSourceDeps) {
     this.suiClient = deps.suiClient;
     this.walrusReader = deps.walrusReader;
-    this.recipientFilesReader = deps.recipientFilesReader;
-    this.config = deps.morseConfig;
-    this.requireEnclaveOwner = deps.requireEnclaveOwner ?? true;
+    this.pocBoxPackageId = normalizeSuiAddress(deps.pocBoxPackageId);
   }
 
   static fromSuiGrpcClient(
     suiClient: SuiGrpcClient,
     options?: {
       readonly network?: "testnet" | "mainnet";
-      readonly morsePackageId?: string;
-      readonly morseOriginalPackageId?: string;
-      readonly morseEventOriginPackageId?: string;
-      readonly walrusAggregatorUrl?: string;
+      readonly pocBoxPackageId?: string;
     },
   ): SuiWalrusPocSource {
     const net = options?.network ?? "testnet";
-    const cfg = morseConfig({
-      network: net,
-      ...(options?.morsePackageId === undefined ? {} : { packageId: options.morsePackageId as never }),
-      ...(options?.morseOriginalPackageId === undefined
-        ? {}
-        : { originalPackageId: options.morseOriginalPackageId as never }),
-      ...(options?.morseEventOriginPackageId === undefined
-        ? {}
-        : { recipientFileEventOriginPackageId: options.morseEventOriginPackageId as never }),
-    });
+    const pkg = options?.pocBoxPackageId ?? SUI_TESTNET_DEFAULTS.pocBoxPackageId;
     return new SuiWalrusPocSource({
       suiClient,
       walrusReader: DefaultWalrusReadAdapter.fromConfig({
         network: net,
         suiClient,
       }),
-      recipientFilesReader: RpcRecipientFilesReader.fromConfig(suiClient, cfg),
-      morseConfig: cfg,
+      pocBoxPackageId: pkg,
     });
   }
 
-  async findCandidatesForJob(params: {
-    readonly jobId: bigint;
-    readonly enclaveSuiAddress: string;
-    readonly usedFileIds: Readonly<Record<string, string>>;
-  }): Promise<readonly SuiPocCandidate[]> {
-    const targetName = formatJobFileName(params.jobId);
-    const enclaveAddr = normalizeSuiAddress(params.enclaveSuiAddress);
-    const originPkg =
-      this.config.recipientFileEventOriginPackageId ?? this.config.packageId;
-    const eventTypes = buildRecipientFileEventTypes(originPkg);
-
-    const candidateIds: string[] = [];
+  async listFinalizedBoxBindings(enclaveSuiAddress: string): Promise<Readonly<Record<string, string>>> {
+    const enclaveAddr = normalizeSuiAddress(enclaveSuiAddress);
+    const finalizedEventType = `${this.pocBoxPackageId}::poc_box::PocBoxFinalized`;
+    const bindings: Record<string, string> = {};
     let cursor: string | null = null;
-    const maxPages = 5;
+    const maxPages = 20;
 
     for (let page = 0; page < maxPages; page += 1) {
       const res = await this.suiClient.listEvents({
-        filter: { eventType: eventTypes.RecipientFileCreated },
+        filter: { eventType: finalizedEventType },
         limit: 50,
         ...(cursor === null ? {} : { after: cursor }),
       });
       for (const ev of res.events) {
         if (!isRecord(ev.json)) continue;
-        if (ev.json.name !== targetName) continue;
-        if (typeof ev.json.file !== "string") continue;
-        const fileId = normalizeSuiAddress(ev.json.file);
-        if (fileId in params.usedFileIds) continue;
-        const members = Array.isArray(ev.json.members)
-          ? ev.json.members
-              .filter((m): m is string => typeof m === "string")
-              .map((m) => normalizeSuiAddress(m))
-          : [];
-        if (!members.includes(enclaveAddr)) continue;
-        if (!candidateIds.includes(fileId)) {
-          candidateIds.push(fileId);
+        if (typeof ev.json.box_id !== "string" || typeof ev.json.enclave !== "string") continue;
+        if (normalizeSuiAddress(ev.json.enclave) !== enclaveAddr) continue;
+        const evJobId = parseUint256(ev.json.job_id);
+        if (evJobId === null) continue;
+        const boxId = normalizeSuiAddress(ev.json.box_id);
+        if (!(boxId in bindings)) {
+          bindings[boxId] = evJobId.toString();
         }
-        if (candidateIds.length >= MAX_FILE_CANDIDATES_PER_JOB) break;
       }
-      if (candidateIds.length >= MAX_FILE_CANDIDATES_PER_JOB || !res.hasNextPage || res.endCursor === null) {
-        break;
-      }
+      if (!res.hasNextPage || res.endCursor === null) break;
       cursor = res.endCursor;
     }
 
-    const candidates: SuiPocCandidate[] = [];
-    const expectedSealPkg = normalizeSuiAddress(
-      this.config.originalPackageId ?? this.config.packageId,
-    );
+    return bindings;
+  }
 
-    for (const fileId of candidateIds) {
+  async findCandidatesForJob(params: {
+    readonly jobId: bigint;
+    readonly boxId: string;
+    readonly enclaveSuiAddress: string;
+    readonly usedFileIds: Readonly<Record<string, string>>;
+  }): Promise<readonly SuiPocCandidate[]> {
+    const enclaveAddr = normalizeSuiAddress(params.enclaveSuiAddress);
+    const expectedBoxType = `${this.pocBoxPackageId}::poc_box::PocBox`;
+    // only the box the job's provider named on Arc is read; boxes others finalize for the job are never looked at
+    const namedBoxId = normalizeSuiAddress(params.boxId);
+    const boundJob = params.usedFileIds[namedBoxId];
+    const candidateIds = boundJob === undefined ? [namedBoxId] : [];
+
+    const candidates: SuiPocCandidate[] = [];
+
+    for (const boxId of candidateIds) {
       const objRes = await this.suiClient.getObject({
-        objectId: fileId,
+        objectId: boxId,
         include: { json: true },
       });
-      const initialSharedVersion = extractInitialSharedVersion(objRes.object?.owner);
+      const obj = objRes.object;
+      if (!obj?.json || typeof obj.type !== "string") continue;
+      if (normalizeMoveType(obj.type) !== expectedBoxType) continue;
+
+      const initialSharedVersion = extractInitialSharedVersion(obj.owner);
       if (initialSharedVersion === null) continue;
 
-      const rf = await this.recipientFilesReader.getRecipientFile(fileId as never);
-      if (rf.name !== targetName) continue;
-      if (this.requireEnclaveOwner && normalizeSuiAddress(rf.owner) !== enclaveAddr) {
-        continue;
-      }
-      if (!rf.members.map((m) => normalizeSuiAddress(m)).includes(enclaveAddr)) {
-        continue;
-      }
+      if (typeof obj.json.enclave !== "string") continue;
+      if (normalizeSuiAddress(obj.json.enclave) !== enclaveAddr) continue;
 
-      const sealPrefix = await this.recipientFilesReader.getRecipientFileSealPrefix(fileId as never);
-      if (sealPrefix === null || sealPrefix.length === 0) continue;
+      const onchainJobId = parseUint256(unwrapMoveOption(obj.json.job_id));
+      if (onchainJobId !== params.jobId) continue;
 
-      const encryptedBytes = await this.walrusReader.readBlob(rf.blobId);
+      const blobBytes = parseOptionalByteVector(obj.json.blob_id, 32);
+      if (blobBytes === null) continue;
+      const blobId = blobBytesToWalrusId(blobBytes);
+
+      const encryptedBytes = await this.walrusReader.readBlob(blobId);
       if (encryptedBytes.byteLength === 0 || encryptedBytes.byteLength > MAX_ENCRYPTED_POC_BYTES) {
         continue;
       }
@@ -203,20 +237,21 @@ export class SuiWalrusPocSource implements PocSource {
         continue;
       }
 
-      if (normalizeSuiAddress(encryptedObj.packageId) !== expectedSealPkg) {
+      if (normalizeSuiAddress(encryptedObj.packageId) !== this.pocBoxPackageId) {
         continue;
       }
 
       const cleanSealId = encryptedObj.id.startsWith("0x")
         ? encryptedObj.id.slice(2).toLowerCase()
         : encryptedObj.id.toLowerCase();
-      const expectedPrefixWithTag = `${bytesToHex(sealPrefix).slice(2).toLowerCase()}03`;
-      if (!cleanSealId.startsWith(expectedPrefixWithTag)) {
+      const expectedBoxPrefix = boxId.slice(2).toLowerCase();
+      // 32-byte PocBox ID prefix + >= 1 byte nonce = >= 66 hex chars.
+      if (cleanSealId.length < 66 || !cleanSealId.startsWith(expectedBoxPrefix)) {
         continue;
       }
 
       candidates.push({
-        fileId,
+        fileId: boxId,
         initialSharedVersion,
         sealId: `0x${cleanSealId}`,
         encryptedPocHex: bytesToHex(encryptedBytes).toLowerCase() as Hex,

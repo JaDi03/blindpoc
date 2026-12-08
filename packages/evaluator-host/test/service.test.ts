@@ -5,16 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
+  AGENTIC_ESCROW_ABI,
   ARC_TESTNET_DEFAULTS,
   ArcReadClient,
   ArcWriteClient,
   BLIND_EVALUATOR_VERDICT_TYPES,
   BOUNTY_POOL_ABI,
   ConfigError,
+  MULTICALL3_FROM_ABI,
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
   JobStatus,
+  SUI_TESTNET_DEFAULTS,
   buildPoc,
+  buildPocBoxSealId,
   buildPublicVerdict,
   buildSpec,
   formatDescription,
@@ -31,6 +35,7 @@ import {
 import {
   encodeAbiParameters,
   encodeEventTopics,
+  encodeFunctionData,
   keccak256,
   stringToBytes,
   type Hex,
@@ -53,7 +58,6 @@ import {
   saveHostState,
 } from "../src/index.ts";
 import { EncryptedObject } from "@mysten/seal";
-import { morseConfig, toRecipientFileId, toSuiAddress, toWalrusBlobId } from "@arcadiasystems/morse-sdk";
 
 const BLOB_ID = "6v3wQZcfMsjYtCR7JpcdRfnW6QRplFVdCRcEGAUdhkw";
 const ESCROW_ADDR: Hex = "0x0000000000000000000000000000000000000101";
@@ -229,7 +233,11 @@ interface MockChainState {
   voteTxCalls: { jobId: bigint; pass: boolean }[];
   releaseTxCalls: bigint[];
   logRanges: { from: bigint; to: bigint }[];
+  /** PocBox each job's provider names in its submit; FILE_ID_1 when absent. */
+  jobBoxes?: Map<string, Hex>;
 }
+
+const submitTxHash = (jobId: string): Hex => `0x${BigInt(jobId).toString(16).padStart(64, "5")}`;
 
 function makeMockArc(state: MockChainState, config: EnvironmentConfig["arc"]) {
   const poolCreatedEvent = BOUNTY_POOL_ABI.find((x) => x.type === "event" && x.name === "PoolCreated");
@@ -356,7 +364,58 @@ function makeMockArc(state: MockChainState, config: EnvironmentConfig["arc"]) {
           transactionIndex: 0,
         }));
       }
+      if (evtName === "JobSubmitted") {
+        return [...state.entries.entries()].map(([jobIdStr, e], idx) => ({
+          address: config.escrowAddress,
+          topics: encodeEventTopics({
+            abi: AGENTIC_ESCROW_ABI,
+            eventName: "JobSubmitted",
+            args: { jobId: BigInt(jobIdStr), provider: e.whitehat },
+          }) as [`0x${string}`, ...`0x${string}`[]],
+          data: encodeAbiParameters([{ type: "bytes32" }], [state.jobs.get(jobIdStr)?.deliverable ?? `0x${"00".repeat(32)}`]),
+          blockHash: `0x${"00".repeat(32)}`,
+          blockNumber: 100n,
+          logIndex: 100 + idx,
+          removed: false,
+          transactionHash: submitTxHash(jobIdStr),
+          transactionIndex: 0,
+        }));
+      }
       return [];
+    },
+    async getTransaction({ hash }) {
+      await Promise.resolve();
+      const found = [...state.entries.entries()].find(([jobIdStr]) => submitTxHash(jobIdStr) === hash);
+      if (found === undefined) throw new Error(`unknown tx ${hash}`);
+      const [jobIdStr, e] = found;
+      const box = state.jobBoxes?.get(jobIdStr) ?? FILE_ID_1;
+      const deliverable = state.jobs.get(jobIdStr)?.deliverable ?? `0x${"00".repeat(32)}`;
+      return {
+        from: e.whitehat,
+        to: config.multicall3FromAddress,
+        input: encodeFunctionData({
+          abi: MULTICALL3_FROM_ABI,
+          functionName: "aggregate3",
+          args: [
+            [
+              {
+                target: config.bountyPoolAddress,
+                allowFailure: false,
+                callData: encodeFunctionData({ abi: BOUNTY_POOL_ABI, functionName: "open", args: [e.poolId] }),
+              },
+              {
+                target: config.escrowAddress,
+                allowFailure: false,
+                callData: encodeFunctionData({
+                  abi: AGENTIC_ESCROW_ABI,
+                  functionName: "submit",
+                  args: [BigInt(jobIdStr), deliverable, box],
+                }),
+              },
+            ],
+          ],
+        }),
+      };
     },
     async waitForTransactionReceipt({ hash }) {
       await Promise.resolve();
@@ -435,6 +494,7 @@ function makeConfig(stateFilePath: string, enclaveBaseUrl: string, maxDailySpend
       grpcUrl: "https://fullnode.testnet.sui.io:443",
       walrusAggregatorUrl: "https://aggregator.walrus-testnet.walrus.space",
       walrusUploadRelayUrl: "https://upload-relay.testnet.walrus.space",
+      pocBoxPackageId: SUI_TESTNET_DEFAULTS.pocBoxPackageId,
       sealThreshold: 2,
     },
     enclaveIdentity: {
@@ -659,6 +719,101 @@ void describe("EvaluatorHostService", () => {
       assert.deepEqual(chainState.voteTxCalls, [{ jobId: 7n, pass: false }]);
       assert.deepEqual(chainState.releaseTxCalls, [7n]);
       assert.equal(chainState.jobs.get("7")?.status, JobStatus.Rejected);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("R2-08: evaluates only the box named in the provider's submit, and nothing when none is named", async () => {
+    const key = generatePrivateKey();
+    const evmAddr = privateKeyToAccount(key).address.toLowerCase() as Hex;
+    const enclave = await startFakeEnclave({ pass: false, signingKey: key }, evmAddr);
+    try {
+      const statePath = await makeTempStateFile();
+      const cfg = makeConfig(statePath, enclave.url);
+      const chainState: MockChainState = {
+        latestBlock: 150n,
+        poolSpecUri: formatWalrusSpecUri(BLOB_ID),
+        jobs: new Map([
+          [
+            "7",
+            {
+              id: 7n,
+              client: POOL_ADDR,
+              provider: WHITEHAT_ADDR,
+              evaluator: EVALUATOR_ADDR,
+              description: formatDescription(1n, BUILT_SPEC.specHash),
+              budget: 1_000_000n,
+              expiredAt: 9_999_999n,
+              status: JobStatus.Submitted,
+              hook: "0x0000000000000000000000000000000000000000",
+              deliverable: BUILT_POC.deliverable,
+              fundedAt: 100n,
+            },
+          ],
+        ]),
+        entries: new Map([["7", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false }]]),
+        votedJobs: new Set(),
+        voteTxCalls: [],
+        releaseTxCalls: [],
+        logRanges: [],
+        jobBoxes: new Map<string, Hex>([["7", "0x"]]),
+      };
+      const { arcRead, arcWrite } = makeMockArc(chainState, cfg.arc);
+      const { logger, lines } = makeCapturedLogger();
+      const askedBoxes: string[] = [];
+      const svc = new EvaluatorHostService({
+        config: cfg,
+        enclaveIdentity: makeIdentity(evmAddr),
+        arcRead,
+        arcWrite,
+        enclaveClient: new EnclaveHttpClient(cfg.host.enclaveBaseUrl, 5000),
+        sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+        pocSource: {
+          findCandidatesForJob: async ({ boxId }) => {
+            askedBoxes.push(boxId);
+            return Promise.resolve([
+              { fileId: boxId, initialSharedVersion: 123, sealId: SEAL_ID_1, encryptedPocHex: ENCRYPTED_POC_HEX },
+            ]);
+          },
+        },
+        specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+        logger,
+        sleep: async () => Promise.resolve(),
+      });
+
+      // the provider's submit carries no box: nothing is evaluated
+      await svc.pollOnce();
+      assert.equal(askedBoxes.length, 0);
+      assert.equal(enclave.evalCalls.count, 0);
+      assert.ok(lines.some((l) => l.includes("submit_without_box")));
+
+      // a fresh host whose provider named FILE_ID_2 asks only for that box
+      chainState.jobBoxes?.set("7", FILE_ID_2);
+      const statePath2 = await makeTempStateFile();
+      const cfg2 = makeConfig(statePath2, enclave.url);
+      const svc2 = new EvaluatorHostService({
+        config: cfg2,
+        enclaveIdentity: makeIdentity(evmAddr),
+        arcRead,
+        arcWrite,
+        enclaveClient: new EnclaveHttpClient(cfg2.host.enclaveBaseUrl, 5000),
+        sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+        pocSource: {
+          findCandidatesForJob: async ({ boxId }) => {
+            askedBoxes.push(boxId);
+            return Promise.resolve([
+              { fileId: boxId, initialSharedVersion: 123, sealId: SEAL_ID_1, encryptedPocHex: ENCRYPTED_POC_HEX },
+            ]);
+          },
+        },
+        specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+        logger,
+        sleep: async () => Promise.resolve(),
+      });
+      await svc2.pollOnce();
+      assert.deepEqual(askedBoxes, [FILE_ID_2]);
+      assert.deepEqual(chainState.voteTxCalls, [{ jobId: 7n, pass: false }]);
     } finally {
       await enclave.close();
     }
@@ -1169,24 +1324,22 @@ void describe("EvaluatorHostService", () => {
     }
   });
 
-  void it("discovers RecipientFile blindpoc-job-<id>, verifies owner/prefix/BCS, and sanitizes logs", async () => {
+  void it("discovers finalized PocBox for jobId, blocks copycat blob prefix (R2-01), and sanitizes logs", async () => {
     const sanitized = sanitizeLogMessage(
       `error with "encryptedPoc":"0x1234" and 0x${"ab".repeat(40)}`,
     );
     assert.ok(!sanitized.includes("0x1234"));
     assert.ok(!sanitized.includes("abababab"));
 
-    const cfg = morseConfig({ network: "testnet" });
-    const sealPkg = cfg.originalPackageId ?? cfg.packageId;
-    const prefix = new Uint8Array(32).fill(7);
-    const fullSealId = new Uint8Array(48);
-    fullSealId.set(prefix, 0);
-    fullSealId[32] = 3;
-    fullSealId.fill(9, 33);
+    const pocBoxPkg = SUI_TESTNET_DEFAULTS.pocBoxPackageId;
+    const blobBytes = Array.from(
+      Buffer.from(`${BLOB_ID.replace(/-/g, "+").replace(/_/g, "/")}=`, "base64"),
+    );
+    const fullSealId = buildPocBoxSealId(FILE_ID_1, new Uint8Array(16).fill(9));
 
     const encBytes = EncryptedObject.serialize({
       version: 0,
-      packageId: sealPkg,
+      packageId: pocBoxPkg,
       id: Buffer.from(fullSealId).toString("hex"),
       services: [[`0x${"73".repeat(32)}`, 1]],
       threshold: 1,
@@ -1213,9 +1366,19 @@ void describe("EvaluatorHostService", () => {
             events: [
               {
                 json: {
-                  file: FILE_ID_1,
-                  name: "blindpoc-job-7",
-                  members: [ENCLAVE_SUI],
+                  box_id: FILE_ID_1,
+                  job_id: "7",
+                  blob_id: blobBytes,
+                  enclave: ENCLAVE_SUI,
+                },
+              },
+              {
+                // R2-01 Attack 2: copycat opens job 8 with FILE_ID_2 pointing to victim's blob.
+                json: {
+                  box_id: FILE_ID_2,
+                  job_id: "8",
+                  blob_id: blobBytes,
+                  enclave: ENCLAVE_SUI,
                 },
               },
             ],
@@ -1223,11 +1386,18 @@ void describe("EvaluatorHostService", () => {
             endCursor: null,
           };
         },
-        async getObject() {
+        async getObject({ objectId }) {
           await Promise.resolve();
+          const boundJob = objectId === FILE_ID_1 ? "7" : "8";
           return {
             object: {
+              type: `${pocBoxPkg}::poc_box::PocBox`,
               owner: { $kind: "Shared" as const, Shared: { initialSharedVersion: "777" } },
+              json: {
+                enclave: ENCLAVE_SUI,
+                job_id: boundJob,
+                blob_id: Buffer.from(blobBytes).toString("base64"),
+              },
             },
           };
         },
@@ -1238,31 +1408,12 @@ void describe("EvaluatorHostService", () => {
           return encBytes;
         },
       },
-      recipientFilesReader: {
-        async getRecipientFile() {
-          await Promise.resolve();
-          return {
-            id: toRecipientFileId(FILE_ID_1),
-            owner: toSuiAddress(ENCLAVE_SUI),
-            blobId: toWalrusBlobId(BLOB_ID),
-            blobObjectId: null,
-            name: "blindpoc-job-7",
-            contentType: "application/json",
-            size: 100,
-            members: [toSuiAddress(ENCLAVE_SUI)],
-            createdAtMs: 1,
-          };
-        },
-        async getRecipientFileSealPrefix() {
-          await Promise.resolve();
-          return prefix;
-        },
-      },
-      morseConfig: cfg,
+      pocBoxPackageId: pocBoxPkg,
     });
 
     const candidates = await source.findCandidatesForJob({
       jobId: 7n,
+      boxId: FILE_ID_1,
       enclaveSuiAddress: ENCLAVE_SUI,
       usedFileIds: {},
     });
@@ -1272,5 +1423,116 @@ void describe("EvaluatorHostService", () => {
     assert.equal(firstCandidate.fileId, FILE_ID_1);
     assert.equal(firstCandidate.initialSharedVersion, 777);
     assert.equal(firstCandidate.sealId, `0x${Buffer.from(fullSealId).toString("hex")}`);
+
+    // Copycat job 8 pointing at victim's blob (whose Seal ID starts with FILE_ID_1 != FILE_ID_2) is rejected.
+    const copycatCandidates = await source.findCandidatesForJob({
+      jobId: 8n,
+      boxId: FILE_ID_2,
+      enclaveSuiAddress: ENCLAVE_SUI,
+      usedFileIds: {},
+    });
+    assert.equal(copycatCandidates.length, 0);
+
+    // Chain binding map for R2-04.
+    const bindings = await source.listFinalizedBoxBindings(ENCLAVE_SUI);
+    assert.equal(bindings[FILE_ID_1], "7");
+    assert.equal(bindings[FILE_ID_2], "8");
+  });
+
+  void it("reconstructs usedFileIds from chain when local state file is lost (R2-04)", async () => {
+    const statePath = await makeTempStateFile();
+    const privateKey = generatePrivateKey();
+    const evmAddr = privateKeyToAccount(privateKey).address.toLowerCase() as Hex;
+    const enclave = await startFakeEnclave({ pass: true, signingKey: privateKey }, evmAddr);
+    try {
+      const cfg = makeConfig(statePath, enclave.url);
+      const chainState: MockChainState = {
+        latestBlock: 100n,
+        poolSpecUri: formatWalrusSpecUri(BLOB_ID),
+        jobs: new Map([
+          [
+            "1",
+            {
+              id: 1n,
+              client: POOL_ADDR,
+              provider: WHITEHAT_ADDR,
+              evaluator: EVALUATOR_ADDR,
+              description: formatDescription(1n, BUILT_SPEC.specHash),
+              budget: 1_000_000n,
+              expiredAt: 9_999_999n,
+              status: JobStatus.Submitted,
+              hook: "0x0000000000000000000000000000000000000000",
+              deliverable: BUILT_POC.deliverable,
+              fundedAt: 100n,
+            },
+          ],
+        ]),
+        entries: new Map([
+          ["1", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false }],
+        ]),
+        votedJobs: new Set(),
+        voteTxCalls: [],
+        releaseTxCalls: [],
+        logRanges: [],
+      };
+      const { arcRead, arcWrite } = makeMockArc(chainState, cfg.arc);
+      const { logger } = makeCapturedLogger();
+      const pocSource: PocSource = {
+        async listFinalizedBoxBindings() {
+          await Promise.resolve();
+          return { [FILE_ID_1]: "1" };
+        },
+        async findCandidatesForJob({ usedFileIds }) {
+          await Promise.resolve();
+          if (FILE_ID_1 in usedFileIds) return [];
+          return [
+            {
+              fileId: FILE_ID_1,
+              initialSharedVersion: 123,
+              sealId: SEAL_ID_1,
+              encryptedPocHex: ENCRYPTED_POC_HEX,
+            },
+          ];
+        },
+      };
+
+      const svc1 = new EvaluatorHostService({
+        config: cfg,
+        enclaveIdentity: makeIdentity(evmAddr),
+        arcRead,
+        arcWrite,
+        enclaveClient: new EnclaveHttpClient(cfg.host.enclaveBaseUrl, 5000),
+        sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+        pocSource,
+        specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+        logger,
+        sleep: async () => Promise.resolve(),
+      });
+      await svc1.pollOnce();
+      assert.equal(enclave.evalCalls.count, 1);
+
+      // Simulate losing local state.json, then restart service from scratch.
+      await rm(statePath, { force: true });
+
+      const svc2 = new EvaluatorHostService({
+        config: cfg,
+        enclaveIdentity: makeIdentity(evmAddr),
+        arcRead,
+        arcWrite,
+        enclaveClient: new EnclaveHttpClient(cfg.host.enclaveBaseUrl, 5000),
+        sealFetcher: { fetchKeys: async () => Promise.resolve(SEAL_RESPONSES_HEX) },
+        pocSource,
+        specWalrusReader: { readBlob: async () => Promise.resolve(BUILT_SPEC.specBytes) },
+        logger,
+        sleep: async () => Promise.resolve(),
+      });
+      await svc2.pollOnce();
+      assert.equal(enclave.evalCalls.count, 1);
+
+      const rebuiltState = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(rebuiltState.usedFileIds[FILE_ID_1], "1");
+    } finally {
+      await enclave.close();
+    }
   });
 });

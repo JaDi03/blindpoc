@@ -51,7 +51,6 @@ export {
 
 export {
   MAX_ENCRYPTED_POC_BYTES,
-  MAX_FILE_CANDIDATES_PER_JOB,
   SuiWalrusPocSource,
   type PocSource,
   type SuiPocCandidate,

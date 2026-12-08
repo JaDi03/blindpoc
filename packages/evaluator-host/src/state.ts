@@ -29,6 +29,8 @@ export interface HostState {
   lastScannedBlock: string;
   readonly activeJobIds: string[];
   readonly usedFileIds: Record<string, string>;
+  /** PocBox id each job's provider named in its own `submit` (jobId -> boxId). */
+  readonly jobBoxIds: Record<string, string>;
   readonly pendingVotes: Record<string, PendingVoteRecord>;
   readonly completedJobs: Record<string, CompletedJobRecord>;
   dailySpend: DailySpendRecord;
@@ -43,6 +45,7 @@ export function createInitialHostState(startBlock: bigint, now: Date = new Date(
     lastScannedBlock: startBlock.toString(),
     activeJobIds: [],
     usedFileIds: {},
+    jobBoxIds: {},
     pendingVotes: {},
     completedJobs: {},
     dailySpend: {
@@ -88,6 +91,15 @@ export async function loadHostState(
   if (isRecord(parsed.usedFileIds)) {
     for (const [fileId, jobId] of Object.entries(parsed.usedFileIds)) {
       if (typeof jobId === "string") usedFileIds[fileId] = jobId;
+    }
+  }
+
+  const jobBoxIds: Record<string, string> = {};
+  if (isRecord(parsed.jobBoxIds)) {
+    for (const [jobId, boxId] of Object.entries(parsed.jobBoxIds)) {
+      if (/^(?:0|[1-9][0-9]*)$/.test(jobId) && typeof boxId === "string" && /^0x[0-9a-f]{64}$/.test(boxId)) {
+        jobBoxIds[jobId] = boxId;
+      }
     }
   }
 
@@ -150,6 +162,7 @@ export async function loadHostState(
     lastScannedBlock,
     activeJobIds,
     usedFileIds,
+    jobBoxIds,
     pendingVotes,
     completedJobs,
     dailySpend,

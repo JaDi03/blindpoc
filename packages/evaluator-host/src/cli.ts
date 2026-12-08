@@ -83,13 +83,7 @@ async function main(): Promise<void> {
 
   const pocSource = SuiWalrusPocSource.fromSuiGrpcClient(suiClient, {
     network: config.sui.network,
-    ...(config.sui.morsePackageId === undefined ? {} : { morsePackageId: config.sui.morsePackageId }),
-    ...(config.sui.morseOriginalPackageId === undefined
-      ? {}
-      : { morseOriginalPackageId: config.sui.morseOriginalPackageId }),
-    ...(config.sui.morseEventOriginPackageId === undefined
-      ? {}
-      : { morseEventOriginPackageId: config.sui.morseEventOriginPackageId }),
+    pocBoxPackageId: config.sui.pocBoxPackageId,
   });
   const specWalrusReader = DefaultWalrusReadAdapter.fromConfig({
     network: config.sui.network,

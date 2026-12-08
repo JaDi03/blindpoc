@@ -93,6 +93,51 @@ export class EvaluatorHostService {
       ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
+  private async hydrateUsedFileIdsFromChain(state: HostState): Promise<void> {
+    if (this.pocSource.listFinalizedBoxBindings === undefined) return;
+    const chainBindings = await this.pocSource.listFinalizedBoxBindings(
+      this.enclaveIdentity.enclaveSuiAddress,
+    );
+    const signerSlot = await this.arcRead.getSignerSlot(this.enclaveIdentity.enclaveEvmAddress);
+    let hydrated = false;
+    for (const [boxId, boundJobId] of Object.entries(chainBindings)) {
+      if (boxId in state.usedFileIds) continue;
+      const jobId = BigInt(boundJobId);
+      const job = await this.arcRead.getJob(jobId);
+      const alreadyVoted =
+        job.status !== JobStatus.Submitted ||
+        (await this.arcRead.hasVoted(jobId, this.enclaveIdentity.enclaveEvmAddress)) ||
+        (signerSlot > 0n && (await this.arcRead.slotHasVoted(jobId, signerSlot)));
+      if (alreadyVoted) {
+        state.usedFileIds[boxId] = boundJobId;
+        hydrated = true;
+      }
+    }
+    if (hydrated) {
+      await this.persistState(state);
+    }
+  }
+
+  /** Records the PocBox each pool job's provider named in its own `submit` transaction. */
+  private async recordSubmittedBoxes(
+    state: HostState,
+    fromBlock: bigint,
+    toBlock: bigint,
+  ): Promise<void> {
+    const submitted = await this.arcRead.getJobSubmittedLogs(fromBlock, toBlock);
+    for (const ev of submitted) {
+      const key = ev.jobId.toString();
+      // only jobs of our pool; the escrow is shared, so other jobs are skipped without a lookup
+      if (!state.activeJobIds.includes(key) || key in state.jobBoxIds) continue;
+      const boxId = await this.arcRead.getSubmittedBoxId(ev);
+      if (boxId === null) {
+        this.logger.warn({ event: "submit_without_box", jobId: key });
+        continue;
+      }
+      state.jobBoxIds[key] = boxId;
+    }
+  }
+
   private async ensureState(): Promise<HostState> {
     this.state ??= await loadHostState(
       this.config.host.stateFilePath,
@@ -111,6 +156,12 @@ export class EvaluatorHostService {
     this.polling = true;
     try {
       const state = await this.ensureState();
+      if (
+        Object.keys(state.usedFileIds).length === 0 &&
+        this.pocSource.listFinalizedBoxBindings !== undefined
+      ) {
+        await this.hydrateUsedFileIdsFromChain(state);
+      }
       const latestBlock = await this.arcRead.getBlockNumber();
       const lastScanned = BigInt(state.lastScannedBlock);
       const fromBlock = lastScanned === 0n ? this.config.host.arcStartBlock : lastScanned + 1n;
@@ -138,6 +189,7 @@ export class EvaluatorHostService {
             }
           }
         }
+        await this.recordSubmittedBoxes(state, fromBlock, latestBlock);
       }
 
       // Process in ascending jobId order so earliest job claims a fileId first (A-01).
@@ -422,8 +474,14 @@ export class EvaluatorHostService {
       return null;
     }
 
+    const boxId = state.jobBoxIds[jobKey];
+    if (boxId === undefined) {
+      return null;
+    }
+
     const candidates = await this.pocSource.findCandidatesForJob({
       jobId,
+      boxId,
       enclaveSuiAddress: this.enclaveIdentity.enclaveSuiAddress,
       usedFileIds: state.usedFileIds,
     });
