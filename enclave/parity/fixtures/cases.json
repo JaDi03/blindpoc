@@ -23,13 +23,14 @@
         "value": "10000000000000000000"
       }
     ],
-    "attacker": "attacker"
+    "attacker": "attacker",
+    "clientSuiAddress": "0x000000000000000000000000000000000000000000000000000000000000c11e"
   },
   "cases": [
     {
       "name": "fake_poc",
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -88,7 +89,7 @@
     {
       "name": "real_exploit",
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -183,7 +184,7 @@
     {
       "name": "reverted_step",
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -218,7 +219,7 @@
     {
       "name": "max_steps",
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -440,7 +441,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": []
       }
     },
@@ -452,7 +453,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -550,7 +551,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "deployer",
@@ -568,7 +569,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -587,7 +588,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -606,7 +607,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -624,7 +625,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -642,7 +643,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -660,7 +661,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -678,7 +679,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -696,7 +697,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": [
           {
             "caller": "attacker",
@@ -725,7 +726,7 @@
         "other"
       ],
       "poc": {
-        "specHash": "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8",
+        "specHash": "0xbcd9382b1c0a121db19000eb77381551cdd1f80a6809e5b297c604448d0dba5e",
         "steps": "bad"
       }
     }

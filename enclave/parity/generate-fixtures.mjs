@@ -61,6 +61,7 @@ const spec = {
   },
   setup: [{ caller: "honest", data: deposit, value: parseEther("10") }],
   attacker: "attacker",
+  clientSuiAddress: "0x000000000000000000000000000000000000000000000000000000000000c11e",
 };
 
 function serializeSpec(s) {
@@ -79,6 +80,7 @@ function serializeSpec(s) {
       value: step.value.toString(),
     })),
     attacker: s.attacker,
+    clientSuiAddress: s.clientSuiAddress,
   };
 }
 

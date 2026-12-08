@@ -22,5 +22,6 @@
       "value": "10000000000000000000"
     }
   ],
-  "attacker": "attacker"
+  "attacker": "attacker",
+  "clientSuiAddress": "0x000000000000000000000000000000000000000000000000000000000000c11e"
 }

@@ -95,6 +95,7 @@ pub struct RunSpec {
     pub accounts: BTreeMap<String, SpecAccount>,
     pub setup: Vec<PocStep>,
     pub attacker: String,
+    pub client_sui_address: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -217,6 +218,21 @@ fn parse_address(s: &str, label: &str) -> Result<Address, RunnerError> {
         return Err(RunnerError(format!("bad {label}")));
     }
     Address::from_str(s).map_err(|_| RunnerError(format!("bad {label}")))
+}
+
+pub fn parse_sui_address_lowercase(s: &str, label: &str) -> Result<String, RunnerError> {
+    let hex_part = s
+        .strip_prefix("0x")
+        .ok_or_else(|| RunnerError(format!("bad {label}")))?;
+    if hex_part.len() != 64
+        || !hex_part
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || hex_part.bytes().all(|b| b == b'0')
+    {
+        return Err(RunnerError(format!("bad {label}")));
+    }
+    Ok(s.to_string())
 }
 
 fn parse_step(raw: &Value, index: usize, known_callers: &[String]) -> Result<PocStep, RunnerError> {
@@ -374,7 +390,12 @@ pub fn parse_spec(raw_json: &[u8]) -> Result<RunSpec, RunnerError> {
     for k in obj.keys() {
         if !matches!(
             k.as_str(),
-            "targetCreationCode" | "deployer" | "accounts" | "setup" | "attacker"
+            "targetCreationCode"
+                | "deployer"
+                | "accounts"
+                | "setup"
+                | "attacker"
+                | "clientSuiAddress"
         ) {
             return Err(RunnerError(format!("spec has unknown field {k}")));
         }
@@ -457,12 +478,19 @@ pub fn parse_spec(raw_json: &[u8]) -> Result<RunSpec, RunnerError> {
         return Err(RunnerError("attacker is not an account".to_string()));
     }
 
+    let client_sui_raw = obj
+        .get("clientSuiAddress")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RunnerError("bad clientSuiAddress".to_string()))?;
+    let client_sui_address = parse_sui_address_lowercase(client_sui_raw, "clientSuiAddress")?;
+
     Ok(RunSpec {
         target_creation_code,
         deployer,
         accounts,
         setup,
         attacker,
+        client_sui_address,
     })
 }
 
