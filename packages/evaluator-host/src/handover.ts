@@ -5,6 +5,10 @@ import { fromBase64, normalizeSuiAddress } from "@mysten/sui/utils";
 /** Gas budget for one `poc_box::add_client` call, in MIST; inside the enclave's accepted range. */
 export const HANDOVER_GAS_BUDGET = 50_000_000n;
 const MAX_GAS_COINS = 8;
+/** SUI moved from the address balance into a coin when coins alone cannot pay a handover. */
+export const SPONSOR_COIN_TOP_UP = 4n * HANDOVER_GAS_BUDGET;
+/** Address balance kept aside to pay the gas of that conversion itself. */
+const TOP_UP_GAS_RESERVE = 10_000_000n;
 
 export class HandoverSponsorError extends Error {
   override readonly name = "HandoverSponsorError";
@@ -28,6 +32,8 @@ export interface PreparedGas {
   readonly gasObjects: readonly GasObjectRef[];
   readonly gasPrice: number;
   readonly gasBudget: number;
+  /** Last Sui epoch in which the enclave-signed transaction may execute. */
+  readonly expirationEpoch: number;
 }
 
 export interface ExpectedHandoverTx {
@@ -47,7 +53,12 @@ export interface SponsorSuiClientLike {
   listCoins(options: { owner: string; limit?: number }): Promise<{
     objects: readonly { objectId: string; version: string; digest: string; balance: string }[];
   }>;
-  getReferenceGasPrice(): Promise<{ referenceGasPrice: string }>;
+  getCurrentSystemState(): Promise<{ systemState: { epoch: string; referenceGasPrice: string } }>;
+  getBalance(options: { owner: string }): Promise<{
+    balance: { coinBalance: string; addressBalance: string };
+  }>;
+  /** Moves `amount` MIST of the owner's address balance into a SUI coin it owns, signed by `signer`. */
+  createCoinFromBalance(signer: Signer, amount: bigint): Promise<void>;
   executeTransaction(options: { transaction: Uint8Array; signatures: string[] }): Promise<
     | { $kind: "Transaction"; Transaction: { digest: string; status: { success: boolean } } }
     | { $kind: "FailedTransaction"; FailedTransaction: { digest: string } }
@@ -71,7 +82,12 @@ export function assertExpectedHandoverTx(txBytes: Uint8Array, expected: Expected
   const v1 = data.V1;
 
   if (normalizeSuiAddress(v1.sender) !== normalizeSuiAddress(expected.enclaveSuiAddress)) fail("sender");
-  if (v1.expiration.$kind !== "None") fail("expiration");
+  if (
+    v1.expiration.$kind !== "Epoch" ||
+    BigInt(String(v1.expiration.Epoch)) !== BigInt(expected.gas.expirationEpoch)
+  ) {
+    fail("expiration");
+  }
 
   const gas = v1.gasData;
   if (normalizeSuiAddress(gas.owner) !== normalizeSuiAddress(expected.gas.gasSponsor)) fail("gas owner");
@@ -107,7 +123,32 @@ export class SuiGasSponsor implements HandoverSponsor {
   }
 
   async prepareGas(): Promise<PreparedGas> {
-    const { referenceGasPrice } = await this.client.getReferenceGasPrice();
+    const { systemState } = await this.client.getCurrentSystemState();
+    let selected = await this.selectGasCoins();
+    if (selected.total < HANDOVER_GAS_BUDGET) {
+      // SUI held as address balance cannot be a gas object: turn part of it into a coin first.
+      const { balance } = await this.client.getBalance({ owner: this.address });
+      const spendable = BigInt(balance.addressBalance) - TOP_UP_GAS_RESERVE;
+      const amount = spendable < SPONSOR_COIN_TOP_UP ? spendable : SPONSOR_COIN_TOP_UP;
+      if (selected.total + (amount > 0n ? amount : 0n) < HANDOVER_GAS_BUDGET) {
+        throw new HandoverSponsorError("gas sponsor balance is below the handover gas budget", false);
+      }
+      await this.client.createCoinFromBalance(this.signer, amount);
+      selected = await this.selectGasCoins();
+      if (selected.total < HANDOVER_GAS_BUDGET) {
+        throw new HandoverSponsorError("gas sponsor coins are not available yet", false);
+      }
+    }
+    return {
+      gasSponsor: this.address,
+      gasObjects: selected.gasObjects,
+      gasPrice: Number(systemState.referenceGasPrice),
+      gasBudget: Number(HANDOVER_GAS_BUDGET),
+      expirationEpoch: Number(systemState.epoch) + 1,
+    };
+  }
+
+  private async selectGasCoins(): Promise<{ gasObjects: GasObjectRef[]; total: bigint }> {
     const { objects } = await this.client.listCoins({ owner: this.address, limit: 50 });
     const byBalance = [...objects].sort((a, b) => {
       const diff = BigInt(b.balance) - BigInt(a.balance);
@@ -120,15 +161,7 @@ export class SuiGasSponsor implements HandoverSponsor {
       gasObjects.push({ objectId: coin.objectId, version: Number(coin.version), digest: coin.digest });
       total += BigInt(coin.balance);
     }
-    if (total < HANDOVER_GAS_BUDGET) {
-      throw new HandoverSponsorError("gas sponsor balance is below the handover gas budget", false);
-    }
-    return {
-      gasSponsor: this.address,
-      gasObjects,
-      gasPrice: Number(referenceGasPrice),
-      gasBudget: Number(HANDOVER_GAS_BUDGET),
-    };
+    return { gasObjects, total };
   }
 
   async cosignAndExecute(

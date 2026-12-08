@@ -35,6 +35,7 @@ export {
 
 export {
   HANDOVER_GAS_BUDGET,
+  SPONSOR_COIN_TOP_UP,
   HandoverSponsorError,
   SuiGasSponsor,
   assertExpectedHandoverTx,

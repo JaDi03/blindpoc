@@ -58,6 +58,7 @@ export interface HandoverPayload {
   readonly gasObjects: readonly { readonly objectId: string; readonly version: number; readonly digest: string }[];
   readonly gasPrice: number;
   readonly gasBudget: number;
+  readonly expirationEpoch: number;
 }
 
 export interface HandoverResult {

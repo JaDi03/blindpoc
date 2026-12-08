@@ -200,7 +200,17 @@ export class EvaluatorHostService {
       // Process in ascending jobId order so earliest job claims a fileId first (A-01).
       const sortedJobIds = [...candidateJobIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       for (const jobId of sortedJobIds) {
-        await this.processJob(jobId, state);
+        try {
+          await this.processJob(jobId, state);
+        } catch (err) {
+          // one failing job must not hold back the others or the handovers of paid jobs
+          this.logger.warn({
+            event: "job_processing_failed",
+            jobId: jobId.toString(),
+            errorCode: err instanceof Error ? err.name : "UnknownError",
+            message: err instanceof Error ? err.message : "job processing error",
+          });
+        }
       }
       await this.processHandovers(state);
 
@@ -682,6 +692,7 @@ export class EvaluatorHostService {
         gasObjects: gas.gasObjects,
         gasPrice: gas.gasPrice,
         gasBudget: gas.gasBudget,
+        expirationEpoch: gas.expirationEpoch,
       },
       enclaveSuiAddress,
     );

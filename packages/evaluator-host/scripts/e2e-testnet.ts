@@ -33,7 +33,7 @@ import {
 } from "@blindpoc/core";
 import { DefaultWalrusReadAdapter, DefaultWalrusWriteAdapter, KeypairAdapter } from "@arcadiasystems/morse-sdk";
 import { NoAccessError } from "@mysten/seal";
-import { decodeSuiPrivateKey } from "@mysten/sui/cryptography";
+import { decodeEd25519SuiKey } from "../src/sui-key.ts";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { Transaction } from "@mysten/sui/transactions";
@@ -88,7 +88,7 @@ function required(env: Record<string, string>, key: string): string {
 }
 
 function suiSigner(env: Record<string, string>, key: string): Ed25519Keypair {
-  return Ed25519Keypair.fromSecretKey(decodeSuiPrivateKey(required(env, key)).secretKey);
+  return decodeEd25519SuiKey(required(env, key), key);
 }
 
 const repoRoot = new URL("../../../", import.meta.url);

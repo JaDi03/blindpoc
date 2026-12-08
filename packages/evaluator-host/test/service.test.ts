@@ -1224,7 +1224,7 @@ void describe("EvaluatorHostService", () => {
         logRanges: [],
       };
       const { arcRead, arcWrite } = makeMockArc(chainState, cfg.arc);
-      const { logger } = makeCapturedLogger();
+      const { logger, lines } = makeCapturedLogger();
       const pocSource: PocSource = {
         async findCandidatesForJob({ usedFileIds }) {
           await Promise.resolve();
@@ -1349,8 +1349,12 @@ void describe("EvaluatorHostService", () => {
         logger,
         sleep: async () => Promise.resolve(),
       });
-      await assert.rejects(() => capSvc.pollOnce(), DailySpendLimitError);
+      // the capped job is logged and skipped; the poll itself goes on to the other jobs
+      await capSvc.pollOnce();
       assert.equal(capChain.voteTxCalls.length, 0);
+      assert.ok(
+        lines.some((l) => l.includes('"job_processing_failed"') && l.includes(DailySpendLimitError.name)),
+      );
     } finally {
       await enclave.close();
     }
@@ -1605,6 +1609,7 @@ const SPONSOR_GAS: PreparedGas = {
   gasObjects: [{ objectId: `0x${"9a".repeat(32)}`, version: 7, digest: "11111111111111111111111111111111" }],
   gasPrice: 1000,
   gasBudget: 50_000_000,
+  expirationEpoch: 901,
 };
 
 interface FakeSponsor extends HandoverSponsor {
@@ -1682,6 +1687,7 @@ void describe("EvaluatorHostService handover after payment", () => {
       assert.equal(body.gasSponsor, SPONSOR_SUI);
       assert.deepEqual(body.gasObjects, SPONSOR_GAS.gasObjects);
       assert.equal(body.gasBudget, SPONSOR_GAS.gasBudget);
+      assert.equal(body.expirationEpoch, SPONSOR_GAS.expirationEpoch);
       assert.equal(sponsor.cosignCalls.length, 1);
       assert.equal(sponsor.cosignCalls[0]?.txBytes, HANDOVER_TX_B64);
       assert.equal(sponsor.cosignCalls[0].signature, HANDOVER_SIG_B64);
@@ -1728,6 +1734,39 @@ void describe("EvaluatorHostService handover after payment", () => {
       const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
       assert.match(saved.completedJobs["7"]?.handoverError ?? "", /Enclave HTTP 400/);
       assert.equal(saved.completedJobs["7"]?.handoverDigest, undefined);
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("retries a handover the enclave could not finish because a dependency failed", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, statePath, cfg, lines } = await makeHandoverService(
+      { pass: true, handoverHttpStatus: 503 },
+      sponsor,
+    );
+    try {
+      await svc.pollOnce();
+      await svc.pollOnce();
+      assert.ok(enclave.handoverBodies.length >= 2);
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverError, undefined);
+      assert.ok(lines.some((l) => l.includes("handover_retry_later")));
+    } finally {
+      await enclave.close();
+    }
+  });
+
+  void it("still hands over a paid job when another job fails in the same poll", async () => {
+    const sponsor = makeFakeSponsor();
+    const { svc, enclave, chainState, statePath, cfg, lines } = await makeHandoverService({ pass: true }, sponsor);
+    // job 8 has a pool entry but no escrow job, so processing it throws
+    chainState.entries.set("8", { poolId: 1n, whitehat: WHITEHAT_ADDR, bond: 100_000n, fee: 10_000n, released: false });
+    try {
+      await svc.pollOnce();
+      assert.ok(lines.some((l) => l.includes('"job_processing_failed"') && l.includes('"jobId":"8"')));
+      const saved = await loadHostState(statePath, cfg.host.arcStartBlock);
+      assert.equal(saved.completedJobs["7"]?.handoverDigest, "SuiHandoverDigest");
     } finally {
       await enclave.close();
     }

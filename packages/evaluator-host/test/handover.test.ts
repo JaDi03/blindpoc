@@ -7,6 +7,7 @@ import { toBase64 } from "@mysten/sui/utils";
 import {
   HANDOVER_GAS_BUDGET,
   HandoverSponsorError,
+  SPONSOR_COIN_TOP_UP,
   SuiGasSponsor,
   assertExpectedHandoverTx,
   type ExpectedHandoverTx,
@@ -26,6 +27,7 @@ function gasFor(sponsor: string): PreparedGas {
     gasObjects: [{ objectId: `0x${"9a".repeat(32)}`, version: 7, digest: GAS_DIGEST }],
     gasPrice: 1000,
     gasBudget: Number(HANDOVER_GAS_BUDGET),
+    expirationEpoch: 812,
   };
 }
 
@@ -35,6 +37,8 @@ interface TxOverrides {
   budget?: number;
   owner?: string;
   extraCommand?: boolean;
+  /** `null` builds a transaction without expiration. */
+  expiration?: number | null;
 }
 
 async function buildTx(gas: PreparedGas, o: TxOverrides = {}): Promise<Uint8Array> {
@@ -44,6 +48,7 @@ async function buildTx(gas: PreparedGas, o: TxOverrides = {}): Promise<Uint8Arra
   tx.setGasBudget(o.budget ?? gas.gasBudget);
   tx.setGasPrice(gas.gasPrice);
   tx.setGasPayment(gas.gasObjects.map((g) => ({ ...g })));
+  tx.setExpiration(o.expiration === null ? { None: true } : { Epoch: o.expiration ?? gas.expirationEpoch });
   tx.moveCall({
     target: o.target ?? `${PKG}::poc_box::add_client`,
     arguments: [
@@ -75,6 +80,8 @@ void describe("assertExpectedHandoverTx", () => {
     ["a larger gas budget", { budget: gas.gasBudget * 2 }, /gas budget/],
     ["another gas owner", { owner: CLIENT }, /gas owner/],
     ["an extra command that moves the gas coin", { extraCommand: true }, /move call target/],
+    ["no expiration", { expiration: null }, /expiration/],
+    ["a later expiration epoch", { expiration: gas.expirationEpoch + 5 }, /expiration/],
   ];
   for (const [name, overrides, reason] of rejects) {
     void it(`refuses a transaction with ${name}`, async () => {
@@ -93,20 +100,36 @@ void describe("assertExpectedHandoverTx", () => {
 });
 
 void describe("SuiGasSponsor", () => {
-  function fakeClient(balances: string[]): SponsorSuiClientLike & { executed: { signatures: string[] }[] } {
+  interface FakeClient extends SponsorSuiClientLike {
+    executed: { signatures: string[] }[];
+    conversions: bigint[];
+  }
+
+  function fakeClient(balances: string[], addressBalance = "0"): FakeClient {
+    const coins = [...balances];
     const executed: { signatures: string[] }[] = [];
+    const conversions: bigint[] = [];
     return {
       executed,
+      conversions,
       listCoins: async () =>
         Promise.resolve({
-          objects: balances.map((balance, i) => ({
+          objects: coins.map((balance, i) => ({
             objectId: `0x${(i + 1).toString(16).padStart(64, "0")}`,
             version: String(10 + i),
             digest: GAS_DIGEST,
             balance,
           })),
         }),
-      getReferenceGasPrice: async () => Promise.resolve({ referenceGasPrice: "1000" }),
+      getCurrentSystemState: async () =>
+        Promise.resolve({ systemState: { epoch: "900", referenceGasPrice: "1000" } }),
+      getBalance: async () =>
+        Promise.resolve({ balance: { coinBalance: "0", addressBalance } }),
+      createCoinFromBalance: async (_signer, amount) => {
+        conversions.push(amount);
+        coins.push(amount.toString());
+        return Promise.resolve();
+      },
       executeTransaction: async ({ signatures }) => {
         executed.push({ signatures });
         return Promise.resolve({
@@ -124,6 +147,26 @@ void describe("SuiGasSponsor", () => {
     assert.equal(gas.gasObjects[0]?.version, 11);
     assert.equal(gas.gasPrice, 1000);
     assert.equal(gas.gasSponsor, sponsor.address);
+    assert.equal(gas.expirationEpoch, 901);
+  });
+
+  void it("turns address balance into a coin when coins cannot pay", async () => {
+    const client = fakeClient([], "454905692");
+    const sponsor = new SuiGasSponsor(Ed25519Keypair.generate(), client);
+    const gas = await sponsor.prepareGas();
+    assert.deepEqual(client.conversions, [SPONSOR_COIN_TOP_UP]);
+    assert.equal(gas.gasObjects.length, 1);
+  });
+
+  void it("does not convert when the whole balance cannot pay either", async () => {
+    const client = fakeClient(["10"], "20000000");
+    const sponsor = new SuiGasSponsor(Ed25519Keypair.generate(), client);
+    await assert.rejects(sponsor.prepareGas(), (err: unknown) => {
+      assert.ok(err instanceof HandoverSponsorError);
+      assert.equal(err.permanent, false);
+      return true;
+    });
+    assert.equal(client.conversions.length, 0);
   });
 
   void it("reports a low balance as a retryable error", async () => {

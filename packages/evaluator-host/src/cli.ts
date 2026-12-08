@@ -7,13 +7,13 @@ import {
 } from "@blindpoc/core";
 import { morseConfig } from "@arcadiasystems/morse-sdk";
 import { DefaultWalrusReadAdapter } from "@arcadiasystems/morse-sdk";
-import { decodeSuiPrivateKey } from "@mysten/sui/cryptography";
+import { decodeEd25519SuiKey } from "./sui-key.ts";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
-import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { Transaction, coinWithBalance } from "@mysten/sui/transactions";
 import { createPublicClient, createWalletClient, defineChain, http, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { EnclaveHttpClient } from "./enclave-client.ts";
-import { SuiGasSponsor, type SponsorSuiClientLike } from "./handover.ts";
+import { HandoverSponsorError, SuiGasSponsor, type SponsorSuiClientLike } from "./handover.ts";
 import { createConsoleLogger } from "./logger.ts";
 import { SealCliKeyFetcher } from "./seal-fetcher.ts";
 import { EvaluatorHostService } from "./service.ts";
@@ -96,10 +96,22 @@ async function main(): Promise<void> {
   const sponsorKeyRaw = process.env.SUI_GAS_SPONSOR_SECRET_KEY?.trim();
   let handoverSponsor: SuiGasSponsor | undefined;
   if (sponsorKeyRaw !== undefined && sponsorKeyRaw !== "") {
-    const { secretKey } = decodeSuiPrivateKey(sponsorKeyRaw);
+    const sponsorSigner = decodeEd25519SuiKey(sponsorKeyRaw, "SUI_GAS_SPONSOR_SECRET_KEY");
     const sponsorClient: SponsorSuiClientLike = {
       listCoins: (options) => suiClient.listCoins(options),
-      getReferenceGasPrice: () => suiClient.getReferenceGasPrice(),
+      getCurrentSystemState: () => suiClient.getCurrentSystemState(),
+      getBalance: (options) => suiClient.getBalance(options),
+      createCoinFromBalance: async (signer, amount) => {
+        const owner = signer.toSuiAddress();
+        const tx = new Transaction();
+        tx.setSender(owner);
+        tx.transferObjects([coinWithBalance({ balance: amount })], owner);
+        const result = await suiClient.signAndExecuteTransaction({ transaction: tx, signer });
+        if (result.$kind !== "Transaction" || !result.Transaction.status.success) {
+          throw new HandoverSponsorError("could not turn the sponsor's address balance into a coin", false);
+        }
+        await suiClient.waitForTransaction({ result });
+      },
       executeTransaction: async (options) => {
         const result = await suiClient.executeTransaction(options);
         return result.$kind === "Transaction"
@@ -113,7 +125,7 @@ async function main(): Promise<void> {
           : { $kind: "FailedTransaction", FailedTransaction: { digest: result.FailedTransaction.digest } };
       },
     };
-    handoverSponsor = new SuiGasSponsor(Ed25519Keypair.fromSecretKey(secretKey), sponsorClient);
+    handoverSponsor = new SuiGasSponsor(sponsorSigner, sponsorClient);
     if (handoverSponsor.address === enclaveIdentity.enclaveSuiAddress) {
       throw new Error("SUI_GAS_SPONSOR_SECRET_KEY must not be the enclave's Sui address");
     }
