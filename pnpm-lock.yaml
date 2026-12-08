@@ -54,6 +54,27 @@ importers:
         specifier: 2.58.10
         version: 2.58.10(typescript@6.0.3)
 
+  packages/evaluator-host:
+    dependencies:
+      '@arcadiasystems/morse-sdk':
+        specifier: 0.12.0
+        version: 0.12.0(@mysten/seal@1.5.4(@mysten/sui@2.39.1(typescript@6.0.3)))(@mysten/sui@2.39.1(typescript@6.0.3))(@mysten/walrus@1.2.39(@mysten/sui@2.39.1(typescript@6.0.3)))
+      '@blindpoc/core':
+        specifier: workspace:*
+        version: link:../core
+      '@mysten/seal':
+        specifier: 1.5.4
+        version: 1.5.4(@mysten/sui@2.39.1(typescript@6.0.3))
+      '@mysten/sui':
+        specifier: 2.39.1
+        version: 2.39.1(typescript@6.0.3)
+      '@mysten/walrus':
+        specifier: 1.2.39
+        version: 1.2.39(@mysten/sui@2.39.1(typescript@6.0.3))
+      viem:
+        specifier: 2.58.10
+        version: 2.58.10(typescript@6.0.3)
+
 packages:
 
   '@0no-co/graphql.web@1.3.4':

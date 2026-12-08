@@ -1,0 +1,178 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { Hex } from "viem";
+
+export interface PendingVoteRecord {
+  readonly fileId: string;
+  readonly verdict: {
+    readonly jobId: string;
+    readonly deliverable: Hex;
+    readonly descriptionHash: Hex;
+    readonly pass: boolean;
+    readonly verdictHash: Hex;
+  };
+  readonly signature: Hex;
+}
+
+export interface CompletedJobRecord {
+  readonly verdictHash: Hex;
+  readonly pass: boolean;
+  readonly released: boolean;
+}
+
+export interface DailySpendRecord {
+  readonly dateUtc: string;
+  readonly spentWei: string;
+}
+
+export interface HostState {
+  lastScannedBlock: string;
+  readonly activeJobIds: string[];
+  readonly usedFileIds: Record<string, string>;
+  /** PocBox id each job's provider named in its own `submit` (jobId -> boxId). */
+  readonly jobBoxIds: Record<string, string>;
+  readonly pendingVotes: Record<string, PendingVoteRecord>;
+  readonly completedJobs: Record<string, CompletedJobRecord>;
+  dailySpend: DailySpendRecord;
+}
+
+export function utcDateKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+export function createInitialHostState(startBlock: bigint, now: Date = new Date()): HostState {
+  return {
+    lastScannedBlock: startBlock.toString(),
+    activeJobIds: [],
+    usedFileIds: {},
+    jobBoxIds: {},
+    pendingVotes: {},
+    completedJobs: {},
+    dailySpend: {
+      dateUtc: utcDateKey(now),
+      spentWei: "0",
+    },
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Loads persisted host state or initializes a fresh state starting from `defaultStartBlock`. */
+export async function loadHostState(
+  filePath: string,
+  defaultStartBlock: bigint,
+): Promise<HostState> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, "utf8");
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+      return createInitialHostState(defaultStartBlock);
+    }
+    throw err;
+  }
+
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) {
+    throw new Error("Host state file must be a JSON object");
+  }
+  const lastScannedBlock =
+    typeof parsed.lastScannedBlock === "string" && /^(?:0|[1-9][0-9]*)$/.test(parsed.lastScannedBlock)
+      ? parsed.lastScannedBlock
+      : defaultStartBlock.toString();
+
+  const activeJobIds = Array.isArray(parsed.activeJobIds)
+    ? parsed.activeJobIds.filter((id): id is string => typeof id === "string" && /^(?:0|[1-9][0-9]*)$/.test(id))
+    : [];
+
+  const usedFileIds: Record<string, string> = {};
+  if (isRecord(parsed.usedFileIds)) {
+    for (const [fileId, jobId] of Object.entries(parsed.usedFileIds)) {
+      if (typeof jobId === "string") usedFileIds[fileId] = jobId;
+    }
+  }
+
+  const jobBoxIds: Record<string, string> = {};
+  if (isRecord(parsed.jobBoxIds)) {
+    for (const [jobId, boxId] of Object.entries(parsed.jobBoxIds)) {
+      if (/^(?:0|[1-9][0-9]*)$/.test(jobId) && typeof boxId === "string" && /^0x[0-9a-f]{64}$/.test(boxId)) {
+        jobBoxIds[jobId] = boxId;
+      }
+    }
+  }
+
+  const pendingVotes: Record<string, PendingVoteRecord> = {};
+  if (isRecord(parsed.pendingVotes)) {
+    for (const [jobId, val] of Object.entries(parsed.pendingVotes)) {
+      if (
+        isRecord(val) &&
+        typeof val.fileId === "string" &&
+        typeof val.signature === "string" &&
+        isRecord(val.verdict) &&
+        typeof val.verdict.jobId === "string" &&
+        typeof val.verdict.deliverable === "string" &&
+        typeof val.verdict.descriptionHash === "string" &&
+        typeof val.verdict.pass === "boolean" &&
+        typeof val.verdict.verdictHash === "string"
+      ) {
+        pendingVotes[jobId] = {
+          fileId: val.fileId,
+          signature: val.signature as Hex,
+          verdict: {
+            jobId: val.verdict.jobId,
+            deliverable: val.verdict.deliverable as Hex,
+            descriptionHash: val.verdict.descriptionHash as Hex,
+            pass: val.verdict.pass,
+            verdictHash: val.verdict.verdictHash as Hex,
+          },
+        };
+      }
+    }
+  }
+
+  const completedJobs: Record<string, CompletedJobRecord> = {};
+  if (isRecord(parsed.completedJobs)) {
+    for (const [jobId, val] of Object.entries(parsed.completedJobs)) {
+      if (
+        isRecord(val) &&
+        typeof val.verdictHash === "string" &&
+        typeof val.pass === "boolean" &&
+        typeof val.released === "boolean"
+      ) {
+        completedJobs[jobId] = {
+          verdictHash: val.verdictHash as Hex,
+          pass: val.pass,
+          released: val.released,
+        };
+      }
+    }
+  }
+
+  const dailySpend: DailySpendRecord =
+    isRecord(parsed.dailySpend) &&
+    typeof parsed.dailySpend.dateUtc === "string" &&
+    typeof parsed.dailySpend.spentWei === "string" &&
+    /^(?:0|[1-9][0-9]*)$/.test(parsed.dailySpend.spentWei)
+      ? { dateUtc: parsed.dailySpend.dateUtc, spentWei: parsed.dailySpend.spentWei }
+      : { dateUtc: utcDateKey(), spentWei: "0" };
+
+  return {
+    lastScannedBlock,
+    activeJobIds,
+    usedFileIds,
+    jobBoxIds,
+    pendingVotes,
+    completedJobs,
+    dailySpend,
+  };
+}
+
+/** Atomically writes host state using temp file + rename so mid-write crashes never corrupt state. */
+export async function saveHostState(filePath: string, state: HostState): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.tmp`;
+  await writeFile(tempPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  await rename(tempPath, filePath);
+}
