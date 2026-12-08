@@ -1,0 +1,22 @@
+{
+  "name": "@blindpoc/evaluator-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "start": "node ./dist/cli.js"
+  },
+  "dependencies": {
+    "@arcadiasystems/morse-sdk": "0.12.0",
+    "@blindpoc/core": "workspace:*",
+    "@mysten/seal": "1.5.4",
+    "@mysten/sui": "2.39.1",
+    "@mysten/walrus": "1.2.39",
+    "viem": "2.58.10"
+  }
+}
