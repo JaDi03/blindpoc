@@ -18,6 +18,10 @@ export interface CompletedJobRecord {
   readonly verdictHash: Hex;
   readonly pass: boolean;
   readonly released: boolean;
+  /** Sui digest of `poc_box::add_client` once the client was given access. */
+  readonly handoverDigest?: string;
+  /** Why the handover was refused or failed on chain; it is not retried. */
+  readonly handoverError?: string;
 }
 
 export interface DailySpendRecord {
@@ -145,6 +149,8 @@ export async function loadHostState(
           verdictHash: val.verdictHash as Hex,
           pass: val.pass,
           released: val.released,
+          ...(typeof val.handoverDigest === "string" ? { handoverDigest: val.handoverDigest } : {}),
+          ...(typeof val.handoverError === "string" ? { handoverError: val.handoverError } : {}),
         };
       }
     }

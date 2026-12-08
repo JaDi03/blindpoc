@@ -45,6 +45,28 @@ export interface EvaluateResult {
   readonly evmAddress: Hex;
 }
 
+export interface HandoverPayload {
+  readonly jobId: string;
+  readonly description: string;
+  readonly specJson: string;
+  readonly fileId: string;
+  readonly initialSharedVersion: number;
+  readonly sealRequestId: string;
+  readonly encryptedPoc: string;
+  readonly sealResponses: string;
+  readonly gasSponsor: string;
+  readonly gasObjects: readonly { readonly objectId: string; readonly version: number; readonly digest: string }[];
+  readonly gasPrice: number;
+  readonly gasBudget: number;
+}
+
+export interface HandoverResult {
+  readonly txBytes: string;
+  readonly enclaveSignature: string;
+  readonly transactionDigest: string;
+  readonly clientSuiAddress: string;
+}
+
 /** Transient network or 5xx error contacting the local enclave. */
 export class EnclaveNetworkError extends Error {
   override readonly name = "EnclaveNetworkError";
@@ -229,6 +251,34 @@ export class EnclaveHttpClient {
       digest: json.digest.toLowerCase() as Hex,
       signature,
       evmAddress,
+    };
+  }
+
+  /** Asks the enclave to build and sign `poc_box::add_client` for a paid job; never returns the PoC. */
+  async handover(payload: HandoverPayload, expectedEnclaveSuiAddress: string): Promise<HandoverResult> {
+    const json = await this.requestJson("POST", "/handover", payload);
+    if (
+      !isRecord(json) ||
+      typeof json.txBytes !== "string" ||
+      typeof json.enclaveSignature !== "string" ||
+      typeof json.transactionDigest !== "string" ||
+      typeof json.enclaveSuiAddress !== "string" ||
+      typeof json.clientSuiAddress !== "string" ||
+      typeof json.fileId !== "string"
+    ) {
+      throw new EnclaveRejectedError("Invalid /handover response shape");
+    }
+    if (json.enclaveSuiAddress.toLowerCase() !== expectedEnclaveSuiAddress.toLowerCase()) {
+      throw new EnclaveRejectedError("Enclave /handover Sui address mismatch");
+    }
+    if (json.fileId.toLowerCase() !== payload.fileId.toLowerCase()) {
+      throw new EnclaveRejectedError("Enclave /handover fileId mismatch");
+    }
+    return {
+      txBytes: json.txBytes,
+      enclaveSignature: json.enclaveSignature,
+      transactionDigest: json.transactionDigest,
+      clientSuiAddress: json.clientSuiAddress.toLowerCase(),
     };
   }
 
