@@ -11,3 +11,6 @@ contracts/broadcast/
 *.log
 .DS_Store
 Thumbs.db
+
+# e2e testnet run progress (job ids, digests)
+e2e-testnet-state.json
