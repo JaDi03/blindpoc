@@ -82,6 +82,7 @@ pub fn build_evaluator_router(state: std::sync::Arc<AppState>) -> axum::Router {
         .route("/health_check", get(common::health_check))
         .route("/init_seal_fetch", post(app::init_seal_fetch))
         .route("/evaluate", post(app::evaluate))
+        .route("/handover", post(app::handover))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state)
         .layer(cors)
