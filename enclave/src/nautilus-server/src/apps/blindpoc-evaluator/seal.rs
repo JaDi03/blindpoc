@@ -121,6 +121,8 @@ impl TryFrom<SealConfigRaw> for SealConfig {
 pub struct PendingSealSession {
     pub enc_secret: ElGamalSecretKey,
     pub seal_id: Vec<u8>,
+    pub file_id: Address,
+    pub initial_shared_version: u64,
     pub created_at: Instant,
 }
 
@@ -299,6 +301,8 @@ pub async fn init_seal_fetch_with_sessions(
             PendingSealSession {
                 enc_secret,
                 seal_id,
+                file_id,
+                initial_shared_version: req.initial_shared_version,
                 created_at: Instant::now(),
             },
         );
@@ -353,8 +357,45 @@ pub async fn decrypt_poc_bytes(
     encrypted_poc_hex: &str,
     seal_responses_hex: &str,
 ) -> Result<Vec<u8>, EnclaveError> {
+    decrypt_poc_bytes_inner(
+        &PENDING_SEAL_SESSIONS,
+        request_id,
+        None,
+        encrypted_poc_hex,
+        seal_responses_hex,
+    )
+    .await
+}
+
+/// Consume the one-time Seal fetch session, verify it is bound to `(file_id, initial_shared_version)`,
+/// and decrypt the PoC ciphertext in memory.
+pub async fn decrypt_poc_bytes_for_file_with_sessions(
+    sessions_lock: &RwLock<HashMap<String, PendingSealSession>>,
+    request_id: &str,
+    expected_file_id: Address,
+    expected_initial_shared_version: u64,
+    encrypted_poc_hex: &str,
+    seal_responses_hex: &str,
+) -> Result<Vec<u8>, EnclaveError> {
+    decrypt_poc_bytes_inner(
+        sessions_lock,
+        request_id,
+        Some((expected_file_id, expected_initial_shared_version)),
+        encrypted_poc_hex,
+        seal_responses_hex,
+    )
+    .await
+}
+
+async fn decrypt_poc_bytes_inner(
+    sessions_lock: &RwLock<HashMap<String, PendingSealSession>>,
+    request_id: &str,
+    expected_file: Option<(Address, u64)>,
+    encrypted_poc_hex: &str,
+    seal_responses_hex: &str,
+) -> Result<Vec<u8>, EnclaveError> {
     let session = {
-        let mut sessions = PENDING_SEAL_SESSIONS.write().await;
+        let mut sessions = sessions_lock.write().await;
         sessions.remove(request_id)
     };
     let Some(session) = session else {
@@ -366,6 +407,15 @@ pub async fn decrypt_poc_bytes(
         return Err(EnclaveError::GenericError(
             "Seal fetch session expired".to_string(),
         ));
+    }
+    if let Some((expected_file_id, expected_initial_shared_version)) = expected_file {
+        if session.file_id != expected_file_id
+            || session.initial_shared_version != expected_initial_shared_version
+        {
+            return Err(EnclaveError::GenericError(
+                "Seal session file mismatch".to_string(),
+            ));
+        }
     }
 
     decrypt_with_session(

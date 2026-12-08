@@ -1,7 +1,9 @@
 // Copyright (c) 2026 BlindPoC
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod arc;
 pub mod eip712;
+pub mod handover;
 pub mod runner;
 pub mod seal;
 pub mod verdict;
@@ -18,6 +20,7 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use handover::{handover, HandoverRequest, HandoverResponse};
 pub use seal::{InitSealFetchRequest, InitSealFetchResponse};
 pub use verdict::PublicVerdict;
 
@@ -92,7 +95,7 @@ pub async fn init_seal_fetch(
     Ok(Json(resp))
 }
 
-fn parse_job_id_u256(s: &str) -> Result<U256, EnclaveError> {
+pub(crate) fn parse_job_id_u256(s: &str) -> Result<U256, EnclaveError> {
     if s.is_empty()
         || s.len() > 78
         || !s.bytes().all(|b| b.is_ascii_digit())
