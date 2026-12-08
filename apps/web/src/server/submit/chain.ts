@@ -124,6 +124,13 @@ export async function createSubmitChain(config: SubmitChainConfig): Promise<Subm
     pocBoxPackageId,
     sealKeyServerIds,
     sealThreshold: env.sui.sealThreshold,
+    arc: {
+      chainId: env.arc.chainId,
+      usdcAddress: env.arc.usdcAddress,
+      bountyPoolAddress: env.arc.bountyPoolAddress,
+      escrowAddress: env.arc.escrowAddress,
+      multicall3FromAddress: env.arc.multicall3FromAddress,
+    },
 
     async sponsorHasGas() {
       const { balance } = await sui.getBalance({ owner: sponsorAddress });

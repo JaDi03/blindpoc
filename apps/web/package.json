@@ -16,10 +16,12 @@
     "@mysten/seal": "1.5.4",
     "@mysten/sui": "2.39.1",
     "@mysten/walrus": "1.2.39",
+    "@tanstack/react-query": "5.108.6",
     "next": "16.5.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "viem": "2.58.10"
+    "viem": "2.58.10",
+    "wagmi": "3.7.12"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

@@ -3,6 +3,20 @@
 /** Largest Seal ciphertext the sponsor stores on Walrus for one PoC. */
 export const MAX_CIPHERTEXT_BYTES = 256 * 1024;
 
+/** Public values the browser needs; the server validates every request against the same ones. */
+export interface SubmitPublicConfig {
+  readonly pocBoxPackageId: string;
+  readonly sealKeyServerIds: readonly string[];
+  readonly sealThreshold: number;
+  readonly arc: {
+    readonly chainId: number;
+    readonly usdcAddress: string;
+    readonly bountyPoolAddress: string;
+    readonly escrowAddress: string;
+    readonly multicall3FromAddress: string;
+  };
+}
+
 export interface PrepareBoxRequest {
   readonly sender: string;
 }

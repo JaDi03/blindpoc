@@ -8,8 +8,10 @@ import {
   type ExecuteResponse,
   type PreparedBlobResponse,
   type PreparedTxResponse,
+  type SubmitPublicConfig,
 } from "../../lib/submit-protocol.ts";
 import { SubmitError } from "./errors.ts";
+import { SHARED_CLIENT } from "./http.ts";
 import { Mutex } from "./mutex.ts";
 import { PendingTxs } from "./pending.ts";
 import { emptyState, type StoredBlobStep, type SubmitState, type SubmitStateStore } from "./state.ts";
@@ -45,6 +47,7 @@ export interface SubmitChain {
   /** Seal key servers the evaluator decrypts with, and how many of them a PoC needs. */
   readonly sealKeyServerIds: readonly string[];
   readonly sealThreshold: number;
+  readonly arc: SubmitPublicConfig["arc"];
   sponsorHasGas(): Promise<boolean>;
   buildCreateBoxTx(sender: string): Promise<Uint8Array>;
   readSubmittedJob(jobId: bigint, arcTxHash: string): Promise<SubmittedJob>;
@@ -68,11 +71,12 @@ export interface SubmitChain {
 }
 
 export interface SubmitLimits {
-  /** Sponsored transactions prepared per UTC day, for everyone. */
+  /** PocBoxes the sponsor creates per UTC day, for everyone; PoC blobs are bounded by Arc jobs instead. */
   readonly dailyTotal: number;
-  /** Sponsored transactions prepared per UTC day, for one client address. */
+  /** PocBoxes the sponsor creates per UTC day, for one client address. */
   readonly dailyPerClient: number;
   readonly pendingTtlMs: number;
+  /** Live sponsored transactions of each kind (box or finalize) waiting for their signature. */
   readonly maxPending: number;
   readonly walrusTimeoutMs: number;
 }
@@ -127,28 +131,48 @@ export class SubmitService {
   private readonly now: () => number;
   private readonly pending: PendingTxs;
   private readonly state: SubmitState;
-  // Walrus registration spends the sponsor's WAL coins: one at a time
-  private readonly walrusLock = new Mutex();
+  // shared with every other Walrus write the sponsor signs: one at a time
+  private readonly walrusLock: Mutex;
 
-  constructor(chain: SubmitChain, store: SubmitStateStore, limits: SubmitLimits, now: () => number = Date.now) {
+  constructor(
+    chain: SubmitChain,
+    store: SubmitStateStore,
+    limits: SubmitLimits,
+    now: () => number = Date.now,
+    walrusLock: Mutex = new Mutex(),
+  ) {
     this.chain = chain;
     this.store = store;
     this.limits = limits;
     this.now = now;
+    this.walrusLock = walrusLock;
     this.pending = new PendingTxs(limits.pendingTtlMs, limits.maxPending, now);
     this.state = store.load();
   }
 
-  async prepareBox(body: Record<string, unknown>, client: string): Promise<PreparedTxResponse> {
+  publicConfig(): SubmitPublicConfig {
+    return {
+      pocBoxPackageId: this.chain.pocBoxPackageId,
+      sealKeyServerIds: this.chain.sealKeyServerIds,
+      sealThreshold: this.chain.sealThreshold,
+      arc: this.chain.arc,
+    };
+  }
+
+  // the daily limit is charged when the box is executed, the step the sponsor pays for
+  async prepareBox(body: Record<string, unknown>): Promise<PreparedTxResponse> {
     const sender = parseSuiAddress(body.sender, "sender");
     await this.requireSponsorGas();
-    this.reserveDaily(client);
     const txBytes = await upstream(() => this.chain.buildCreateBoxTx(sender), "sui_unavailable", "Sui is not reachable; retry");
     this.issue(txBytes, { kind: "create", sender });
     return { txBytes: toBase64(txBytes) };
   }
 
-  async prepareBlob(body: Record<string, unknown>, client: string): Promise<PreparedBlobResponse> {
+  /**
+   * No daily limit here: each blob needs its own job submitted on Arc, which the researcher paid for,
+   * and a researcher who already locked a bond must always be able to store the PoC.
+   */
+  async prepareBlob(body: Record<string, unknown>): Promise<PreparedBlobResponse> {
     if (typeof body.jobId !== "string" || !JOB_ID_RE.test(body.jobId)) {
       throw new SubmitError(400, "bad_request", "jobId must be a positive decimal integer");
     }
@@ -218,7 +242,6 @@ export class SubmitService {
         throw new SubmitError(409, "job_bound", "this job is already bound to another box");
       }
       if (record === undefined) {
-        this.reserveDaily(client);
         record = { boxId, sender, finalized: false };
         this.state.jobs[jobIdText] = record;
         this.persist();
@@ -252,7 +275,7 @@ export class SubmitService {
     });
   }
 
-  async execute(body: Record<string, unknown>): Promise<ExecuteResponse> {
+  async execute(body: Record<string, unknown>, client: string): Promise<ExecuteResponse> {
     const txBytes = parseBase64(body.txBytes, "txBytes");
     const senderSignature = parseSignature(body.senderSignature, "senderSignature");
     const tx = this.pending.peek(txBytes);
@@ -260,10 +283,13 @@ export class SubmitService {
       throw new SubmitError(400, "unknown_tx", "these bytes were not issued by this server or have expired");
     }
 
+    if (tx.kind === "create") this.reserveDaily(client);
     let result: ExecutedTx;
     try {
       result = await this.chain.executeSponsored(txBytes, senderSignature);
     } catch {
+      // refused before execution: the sponsor paid nothing, so the slot comes back
+      if (tx.kind === "create") this.releaseDaily(client);
       throw new SubmitError(502, "not_executed", "Sui did not accept the transaction; check the signature and retry");
     }
     this.pending.consume(txBytes);
@@ -323,11 +349,20 @@ export class SubmitService {
       this.state.perClient = fresh.perClient;
     }
     const used = this.state.perClient[client] ?? 0;
-    if (this.state.total >= this.limits.dailyTotal || used >= this.limits.dailyPerClient) {
+    // with no proxy header every caller shares one key, so only the total can apply to it
+    const overClient = client !== SHARED_CLIENT && used >= this.limits.dailyPerClient;
+    if (this.state.total >= this.limits.dailyTotal || overClient) {
       throw new SubmitError(429, "limit_reached", "the daily submission limit is reached; try again tomorrow");
     }
     this.state.total += 1;
     this.state.perClient[client] = used + 1;
+    this.persist();
+  }
+
+  private releaseDaily(client: string): void {
+    const used = this.state.perClient[client] ?? 0;
+    if (this.state.total > 0) this.state.total -= 1;
+    if (used > 0) this.state.perClient[client] = used - 1;
     this.persist();
   }
 

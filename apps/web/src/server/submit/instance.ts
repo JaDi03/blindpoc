@@ -1,6 +1,7 @@
 import "server-only";
 import { createSubmitChain, loadSubmitChainConfig } from "./chain.ts";
 import { SubmitError } from "./errors.ts";
+import { sponsorWalrusLock } from "../sponsor-lock.ts";
 import { DEFAULT_SUBMIT_LIMITS, SubmitService } from "./service.ts";
 import { FileSubmitStateStore } from "./state.ts";
 
@@ -29,7 +30,7 @@ async function create(): Promise<SubmitService> {
       DEFAULT_SUBMIT_LIMITS.dailyPerClient,
       "SUBMIT_DAILY_PER_CLIENT",
     ),
-  });
+  }, Date.now, sponsorWalrusLock());
 }
 
 /** The one submit service of this process, built on first use; a failed start is retried on the next call. */

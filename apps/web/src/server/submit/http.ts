@@ -5,12 +5,15 @@ import { SubmitError } from "./errors.ts";
 export const MAX_BODY_CHARS = 360_000;
 const MAX_CLIENT_KEY_CHARS = 64;
 
+/** The key every request gets when no proxy header is configured; only daily totals apply to it. */
+export const SHARED_CLIENT = "shared";
+
 /**
  * The client address for the per-client daily limit. It is read only from the header our own proxy
  * sets (`SUBMIT_CLIENT_IP_HEADER`); without that header configured every request shares one bucket.
  */
 export function clientKey(headers: Headers, headerName: string | undefined): string {
-  if (headerName === undefined || headerName.trim() === "") return "shared";
+  if (headerName === undefined || headerName.trim() === "") return SHARED_CLIENT;
   const value = headers.get(headerName.trim())?.trim();
   if (value === undefined || value === "" || value.length > MAX_CLIENT_KEY_CHARS) return "unknown";
   return value;
