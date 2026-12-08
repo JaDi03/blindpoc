@@ -82,7 +82,8 @@ void describe("canonical public verdict", () => {
       clientSuiAddress: `0x${"ab".repeat(32)}`,
     };
 
-    const parsedPoc = parsePoc(realCase.poc, Object.keys(spec.accounts), E3_VERDICT.specHash);
+    // the fixture's spec now carries clientSuiAddress, so its PoC has a newer specHash; the steps are the ones E3 ran
+    const parsedPoc = parsePoc(realCase.poc, Object.keys(spec.accounts), realCase.poc.specHash);
     const runResult = await runPoc(spec, parsedPoc);
 
     const verdict = buildPublicVerdict({
