@@ -577,39 +577,58 @@ async fn test_seal_init_fetch_and_local_encrypt_binding() {
 
 #[tokio::test]
 async fn test_seal_session_cap_64() {
+    use axum::response::IntoResponse;
+
     let state = test_state();
     let sessions = tokio::sync::RwLock::new(std::collections::HashMap::new());
-    let file_id = "0x1111111111111111111111111111111111111111111111111111111111111111";
-    let valid_seal_id = format!("0x{}0102", "11".repeat(32));
+    // the seal id of each PocBox starts with that box's object id
+    let request = |i: usize| InitSealFetchRequest {
+        file_id: format!("0x{i:064x}"),
+        initial_shared_version: 1,
+        seal_id: format!("0x{i:064x}0102"),
+    };
 
-    for _ in 0..seal::MAX_PENDING_SESSIONS {
-        seal::init_seal_fetch_with_sessions(
-            &state.sui_kp_bytes,
-            &sessions,
-            InitSealFetchRequest {
-                file_id: file_id.to_string(),
-                initial_shared_version: 1,
-                seal_id: valid_seal_id.clone(),
-            },
-        )
-        .await
-        .expect("session within cap must succeed");
+    for i in 1..=seal::MAX_PENDING_SESSIONS {
+        seal::init_seal_fetch_with_sessions(&state.sui_kp_bytes, &sessions, request(i))
+            .await
+            .expect("session within cap must succeed");
     }
 
     let overflow = seal::init_seal_fetch_with_sessions(
         &state.sui_kp_bytes,
         &sessions,
-        InitSealFetchRequest {
-            file_id: file_id.to_string(),
-            initial_shared_version: 1,
-            seal_id: valid_seal_id,
-        },
+        request(seal::MAX_PENDING_SESSIONS + 1),
     )
-    .await;
-    assert!(
-        overflow.is_err(),
-        "65th concurrent session must be rejected"
+    .await
+    .expect_err("65th concurrent PocBox must be refused");
+    assert!(matches!(overflow, EnclaveError::UpstreamError(_)));
+    assert_eq!(
+        overflow.into_response().status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn test_seal_session_retry_replaces_same_box() {
+    let state = test_state();
+    let sessions = tokio::sync::RwLock::new(std::collections::HashMap::new());
+    let request = || InitSealFetchRequest {
+        file_id: "0x1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+        initial_shared_version: 1,
+        seal_id: format!("0x{}0102", "11".repeat(32)),
+    };
+
+    let first = seal::init_seal_fetch_with_sessions(&state.sui_kp_bytes, &sessions, request())
+        .await
+        .expect("first attempt");
+    for _ in 0..seal::MAX_PENDING_SESSIONS {
+        seal::init_seal_fetch_with_sessions(&state.sui_kp_bytes, &sessions, request())
+            .await
+            .expect("a retry for the same PocBox never fills the cap");
+    }
+    let guard = sessions.read().await;
+    assert_eq!(guard.len(), 1);
+    assert!(!guard.contains_key(&first.request_id));
 }
 
 #[test]
