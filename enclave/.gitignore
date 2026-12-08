@@ -1,0 +1,17 @@
+*.env
+.env
+.env.*
+!.env.example
+*.pem
+user-data.sh
+trust-policy.json
+secrets-policy.json
+secrets.json
+
+/move/enclave/build
+/move/*/build
+
+/src/nautilus-server/target
+
+/out
+/target

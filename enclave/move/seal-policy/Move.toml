@@ -1,0 +1,6 @@
+[package]
+name = "seal_policy_example"
+edition = "2024"
+
+[dependencies]
+enclave = { local = "../enclave" }
