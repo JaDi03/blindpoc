@@ -33,6 +33,17 @@ void describe("environment config and specUri validation", () => {
     assert.equal(cfg.host.enclaveBaseUrl, "http://127.0.0.1:3000");
     assert.equal(cfg.enclaveIdentity.expectedPcrs.pcr0, "aa".repeat(48));
     assert.equal(cfg.sui.pocBoxPackageId, SUI_TESTNET_DEFAULTS.pocBoxPackageId);
+    assert.equal(cfg.host.pocBlobMinEpochsLeft, 2);
+    assert.equal(
+      loadEnvironmentConfig({ ...VALID_ENV, POC_BLOB_MIN_EPOCHS_LEFT: "5" }).host.pocBlobMinEpochsLeft,
+      5,
+    );
+    for (const bad of ["0", "-1", "1.5", "two"]) {
+      assert.throws(
+        () => loadEnvironmentConfig({ ...VALID_ENV, POC_BLOB_MIN_EPOCHS_LEFT: bad }),
+        ConfigError,
+      );
+    }
 
     const customPkg = `0x${"77".repeat(32)}`;
     const overridden = loadEnvironmentConfig({ ...VALID_ENV, SUI_POC_BOX_PACKAGE_ID: customPkg });
