@@ -267,4 +267,25 @@ void describe("R2-08: PocBox named in the provider's own submit", () => {
     from = provider;
     assert.equal(await read.getSubmittedBoxId(ev), box);
   });
+
+  void it("reads the settled verdict key and refuses a malformed one", async () => {
+    let answer: unknown = `0x${"AB".repeat(32)}`;
+    const calls: unknown[] = [];
+    const mockPub: ArcPublicClientLike = {
+      getBlockNumber: async () => Promise.resolve(0n),
+      async readContract({ functionName, args }) {
+        await Promise.resolve();
+        calls.push([functionName, args]);
+        return answer;
+      },
+      getLogs: async () => Promise.resolve([]),
+      getTransaction: async () => Promise.reject(new Error("unused")),
+      waitForTransactionReceipt: async () => Promise.reject(new Error("unused")),
+    };
+    const read = new ArcReadClient(mockPub, ARC_CFG);
+    assert.equal(await read.getSettledKey(3n), `0x${"ab".repeat(32)}`);
+    assert.deepEqual(calls, [["settledKey", [3n]]]);
+    answer = "0x1234";
+    await assert.rejects(read.getSettledKey(3n), /invalid value/);
+  });
 });

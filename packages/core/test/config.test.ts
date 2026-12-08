@@ -34,6 +34,11 @@ void describe("environment config and specUri validation", () => {
     assert.equal(cfg.enclaveIdentity.expectedPcrs.pcr0, "aa".repeat(48));
     assert.equal(cfg.sui.pocBoxPackageId, SUI_TESTNET_DEFAULTS.pocBoxPackageId);
     assert.equal(cfg.host.pocBlobMinEpochsLeft, 2);
+    assert.equal(cfg.host.verdictBlobEpochs, 30);
+    assert.equal(cfg.host.maxDailyVerdicts, 50);
+    for (const key of ["VERDICT_BLOB_EPOCHS", "HOST_MAX_DAILY_VERDICTS"]) {
+      assert.throws(() => loadEnvironmentConfig({ ...VALID_ENV, [key]: "0" }), ConfigError);
+    }
     assert.equal(
       loadEnvironmentConfig({ ...VALID_ENV, POC_BLOB_MIN_EPOCHS_LEFT: "5" }).host.pocBlobMinEpochsLeft,
       5,
