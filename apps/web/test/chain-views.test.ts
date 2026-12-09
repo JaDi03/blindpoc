@@ -220,3 +220,15 @@ void describe("ChainViews", () => {
     assert.equal((await views.enclave()).status, "unverified");
   });
 });
+
+void describe("ChainViews.listJobsBy", () => {
+  void it("lists a whitehat's jobs whatever the address case, and nobody else's", async () => {
+    const { views } = setup(submitted);
+    const mine = await views.listJobsBy(HACKER.toUpperCase().replace("0X", "0x") as Hex);
+    assert.deepEqual(
+      mine.map((j) => j.jobId),
+      ["7"],
+    );
+    assert.deepEqual(await views.listJobsBy(OWNER), []);
+  });
+});

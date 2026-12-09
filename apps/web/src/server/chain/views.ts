@@ -33,6 +33,8 @@ export interface ChainReads {
 
 /** How long a checked enclave identity is reused before Sui is read again. */
 export const ENCLAVE_RECHECK_MS = 60_000;
+/** Submissions listed per whitehat; each one may cost a live Arc read. */
+export const MAX_JOBS_PER_WHITEHAT = 50;
 
 export type EnclaveView =
   | { readonly status: "verified"; readonly identity: VerifiedEnclaveIdentity }
@@ -219,6 +221,19 @@ export class ChainViews {
     const jobs: JobSummary[] = [];
     for (const entry of entries) jobs.push(await this.summarizeJob(snapshot, entry.jobId));
     return { pool, jobs };
+  }
+
+  /** A whitehat's submissions across our pools, newest first, at most `MAX_JOBS_PER_WHITEHAT`. */
+  async listJobsBy(whitehat: Hex): Promise<JobSummary[]> {
+    const snapshot = await this.reads.refreshIndex();
+    const who = whitehat.toLowerCase();
+    const entries = [...snapshot.entries.values()]
+      .filter((e) => e.whitehat.toLowerCase() === who)
+      .sort((a, b) => (a.jobId < b.jobId ? 1 : -1))
+      .slice(0, MAX_JOBS_PER_WHITEHAT);
+    const jobs: JobSummary[] = [];
+    for (const entry of entries) jobs.push(await this.summarizeJob(snapshot, entry.jobId));
+    return jobs;
   }
 
   private async summarizeJob(snapshot: ArcIndexSnapshot, jobId: bigint): Promise<JobSummary> {

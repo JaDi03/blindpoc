@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { href: "/pools", label: "Pools" },
   { href: "/submit", label: "Submit" },
   { href: "/verify", label: "Verify" },
+  { href: "/me", label: "Mine" },
 ] as const;
 
 export function SiteHeader() {

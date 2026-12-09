@@ -1,13 +1,15 @@
 "use client";
 
 import { AGENTIC_ESCROW_ABI, BLIND_EVALUATOR_ABI, BOUNTY_POOL_ABI } from "@blindpoc/core/browser";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { erc20Abi, type Hex } from "viem";
-import { WagmiProvider, useConnect, useConnection, useConnectors } from "wagmi";
-import { getBlock, readContract, switchChain, waitForTransactionReceipt, writeContract } from "wagmi/actions";
+import { useConnection } from "wagmi";
+import { getBlock, readContract, writeContract } from "wagmi/actions";
 import { HashValue } from "../../../components/HashValue.tsx";
+import { ConnectWallet } from "../../../components/wallet/ConnectWallet.tsx";
+import { WalletProviders } from "../../../components/wallet/WalletProviders.tsx";
+import { ActionError, describeTxError, sendArcTx } from "../../../lib/arc-tx.ts";
 import { buildArcTxUrl } from "../../../config/network.ts";
 import { cx } from "../../../lib/cx.ts";
 import { formatUsdc } from "../../../lib/format.ts";
@@ -27,8 +29,6 @@ import { ARC_CHAIN, wagmiConfig } from "../../../lib/wagmi-config.ts";
 import type { PublicArcAddresses } from "../../../server/chain/instance.ts";
 import styles from "./PoolActions.module.css";
 
-const queryClient = new QueryClient();
-
 interface PoolActionsProps {
   readonly poolId: string;
   readonly arc: PublicArcAddresses;
@@ -39,11 +39,9 @@ interface PoolActionsProps {
 
 export function PoolActions(props: PoolActionsProps) {
   return (
-    <WagmiProvider config={wagmiConfig}>
-      <QueryClientProvider client={queryClient}>
-        <Actions {...props} />
-      </QueryClientProvider>
-    </WagmiProvider>
+    <WalletProviders>
+      <Actions {...props} />
+    </WalletProviders>
   );
 }
 
@@ -68,25 +66,10 @@ type Notice =
   | { readonly kind: "done"; readonly text: string; readonly txHash: Hex }
   | { readonly kind: "error"; readonly text: string };
 
-class ActionError extends Error {}
-
-function describeError(err: unknown): string {
-  if (err instanceof ActionError) return err.message;
-  const name = err instanceof Error ? err.name : "";
-  const message = err instanceof Error ? err.message : "";
-  if (name === "UserRejectedRequestError" || /user rejected|denied/i.test(message)) {
-    return "You declined the request in your wallet. Nothing was sent.";
-  }
-  return "The transaction could not be sent. Check your wallet and try again.";
-}
-
 function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
   const router = useRouter();
   const connection = useConnection();
-  const connectors = useConnectors();
-  const connect = useConnect();
   const account = connection.address;
-  const injectedConnector = connectors[0];
 
   const [live, setLive] = useState<Live | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -144,15 +127,6 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
     };
   }, [load]);
 
-  /** Switches to Arc, signs, and waits for the receipt; only a successful receipt counts as done. */
-  async function sendTx(write: () => Promise<Hex>, revertText: string): Promise<Hex> {
-    await switchChain(wagmiConfig, { chainId: ARC_CHAIN.id });
-    const hash = await write();
-    const receipt = await waitForTransactionReceipt(wagmiConfig, { hash });
-    if (receipt.status !== "success") throw new ActionError(revertText);
-    return hash;
-  }
-
   async function run(key: string, action: () => Promise<{ text: string; txHash: Hex }>) {
     setBusy(key);
     setNotice(null);
@@ -163,7 +137,7 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
       setAmountText("");
       router.refresh();
     } catch (err) {
-      setNotice({ kind: "error", text: describeError(err) });
+      setNotice({ kind: "error", text: describeTxError(err) });
     } finally {
       setBusy(null);
       load().then(setLive, () => {
@@ -187,13 +161,13 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
       const approve = approvalNeeded(allowance, amount);
       if (approve !== null) {
         setBusy("approve");
-        await sendTx(
+        await sendArcTx(
           () => writeContract(wagmiConfig, { address: arc.usdcAddress, abi: erc20Abi, functionName: "approve", args: [arc.bountyPoolAddress, approve] }),
           "The approval failed on Arc. Nothing was added.",
         );
         setBusy("topup");
       }
-      const txHash = await sendTx(
+      const txHash = await sendArcTx(
         () =>
           writeContract(wagmiConfig, {
             address: arc.bountyPoolAddress,
@@ -209,7 +183,7 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
 
   async function withdraw(expected: bigint) {
     await run("withdraw", async () => {
-      const txHash = await sendTx(
+      const txHash = await sendArcTx(
         () => writeContract(wagmiConfig, { address: arc.bountyPoolAddress, abi: BOUNTY_POOL_ABI, functionName: "withdraw", args: [BigInt(poolId)] }),
         "Arc refused the withdrawal. Nothing was sent.",
       );
@@ -219,7 +193,7 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
 
   async function release(jobId: bigint) {
     await run(`release-${jobId.toString()}`, async () => {
-      const txHash = await sendTx(
+      const txHash = await sendArcTx(
         () => writeContract(wagmiConfig, { address: arc.bountyPoolAddress, abi: BOUNTY_POOL_ABI, functionName: "release", args: [jobId] }),
         "Arc refused to settle this job. Someone may have settled it first.",
       );
@@ -239,29 +213,6 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
   const amountCheck = parseUsdcAmount(amountText, decimals, balance);
   const withdrawable = pool.funds + pool.feeFunds;
   const locked = busy !== null;
-
-  const connectPrompt =
-    account !== undefined ? null : injectedConnector === undefined ? (
-      <p className={styles.muted}>Install a browser wallet such as MetaMask or Rabby to manage pools or settle jobs.</p>
-    ) : (
-      <div className={styles.row}>
-        <button
-          type="button"
-          className={styles.secondary}
-          onClick={() => {
-            connect.mutate({ connector: injectedConnector });
-          }}
-          disabled={connect.isPending}
-        >
-          {connect.isPending ? "Connecting…" : "Connect wallet"}
-        </button>
-        {connect.error !== null ? (
-          <span className={styles.errorText} role="alert">
-            The wallet did not connect. Open it and try again.
-          </span>
-        ) : null}
-      </div>
-    );
 
   const nothingToDo = !owner.canTopUp && !owner.canWithdraw && settleable.length === 0;
 
@@ -431,7 +382,7 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
               : "Nothing needs settling right now."}
         </p>
       ) : null}
-      {connectPrompt}
+      <ConnectWallet purpose="manage pools or settle jobs" />
     </div>
   );
 }
