@@ -1,21 +1,15 @@
 "use client";
 
-import "@mysten/dapp-kit/dist/index.css";
 import { isSealClockSkewError } from "@blindpoc/core/browser";
-import {
-  ConnectButton,
-  SuiClientProvider,
-  WalletProvider,
-  useCurrentAccount,
-  useSignPersonalMessage,
-} from "@mysten/dapp-kit";
 import { EncryptedObject, NoAccessError, SealClient, SessionKey } from "@mysten/seal";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
 import { fromHex } from "@mysten/sui/utils";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Hex } from "viem";
+import { useConnection, useSignMessage } from "wagmi";
+import { ConnectWallet } from "../../../../../components/wallet/ConnectWallet.tsx";
+import { WalletProviders } from "../../../../../components/wallet/WalletProviders.tsx";
 import { PUBLIC_NETWORK } from "../../../../../config/public-network.mjs";
 import {
   MAX_CIPHERTEXT_BYTES,
@@ -25,11 +19,9 @@ import {
   checkDeliverable,
   type OwnerReadSettings,
 } from "../../../../../lib/owner-read.ts";
+import { OWNER_KEY_MESSAGE, OwnerKeyError, ownerKeyFromSignature } from "../../../../../lib/owner-sui-key.ts";
 import styles from "./OwnerRead.module.css";
 
-const queryClient = new QueryClient();
-// dapp-kit tracks wallet state over JSON-RPC, which the same public fullnode URL serves
-const NETWORKS = { testnet: { url: PUBLIC_NETWORK.suiGrpcUrl, network: "testnet" as const } };
 const SESSION_TTL_MIN = 10;
 const CLOCK_SKEW_RETRY_MS = 5_500;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -44,13 +36,9 @@ interface OwnerReadProps {
 
 export function OwnerRead(props: OwnerReadProps) {
   return (
-    <QueryClientProvider client={queryClient}>
-      <SuiClientProvider networks={NETWORKS} defaultNetwork="testnet">
-        <WalletProvider autoConnect>
-          <Reader {...props} />
-        </WalletProvider>
-      </SuiClientProvider>
-    </QueryClientProvider>
+    <WalletProviders>
+      <Reader {...props} />
+    </WalletProviders>
   );
 }
 
@@ -78,12 +66,23 @@ type State =
   | { readonly kind: "read"; readonly text: string };
 
 function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadProps) {
-  const account = useCurrentAccount();
-  const signPersonalMessage = useSignPersonalMessage();
+  const connection = useConnection();
+  const signMessage = useSignMessage();
   const [state, setState] = useState<State>({ kind: "idle" });
 
-  async function read(address: string) {
+  async function read() {
     try {
+      setState({ kind: "working", step: "Sign the BlindPoC owner key message in your wallet. It moves no funds." });
+      const signature = await signMessage.mutateAsync({ message: OWNER_KEY_MESSAGE });
+      // the key lives only in this function: it is never stored or sent anywhere
+      const ownerKey = ownerKeyFromSignature(signature);
+      const address = ownerKey.toSuiAddress();
+      if (!canAskForKey(address, boxClient)) {
+        throw new OwnerReadError(
+          "This wallet is not the one that created the pool. Connect the Arc account that created it.",
+        );
+      }
+
       setState({ kind: "working", step: "Downloading the encrypted file from Walrus…" });
       const ciphertext = await downloadCiphertext(blobId);
       let parsed;
@@ -95,15 +94,13 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
       const id = checkCiphertext(parsed, boxId, settings);
 
       const sui = new SuiGrpcClient({ network: PUBLIC_NETWORK.suiNetwork, baseUrl: PUBLIC_NETWORK.suiGrpcUrl });
-      setState({ kind: "working", step: "Sign the request in your wallet. It moves no funds." });
       const sessionKey = await SessionKey.create({
         address,
         packageId: settings.pocBoxPackageId,
         ttlMin: SESSION_TTL_MIN,
         suiClient: sui,
+        signer: ownerKey,
       });
-      const { signature } = await signPersonalMessage.mutateAsync({ message: sessionKey.getPersonalMessage() });
-      await sessionKey.setPersonalMessageSignature(signature);
 
       setState({ kind: "working", step: "Asking the key servers, which check your access on Sui…" });
       const tx = new Transaction();
@@ -134,18 +131,11 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
     }
   }
 
-  const allowed = canAskForKey(account?.address, boxClient);
   return (
     <div className={styles.stack}>
-      <div className={styles.row}>
-        <ConnectButton connectText="Connect Sui wallet" />
-      </div>
-      {account === null ? (
-        <p className={styles.muted}>Connect the Sui wallet the pool owner registered to read the paid exploit.</p>
-      ) : !allowed ? (
-        <p className="proseMeasure">
-          This wallet is not the one Sui allows. Only the pool owner&apos;s registered Sui address can read this exploit.
-        </p>
+      <ConnectWallet purpose="read the paid exploit" />
+      {connection.address === undefined ? (
+        <p className={styles.muted}>Connect the Arc wallet that created the pool to read the paid exploit.</p>
       ) : state.kind === "read" ? (
         <>
           <p className={styles.done}>Decrypted in your browser. It matches what the whitehat committed to on Arc.</p>
@@ -160,7 +150,7 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
             type="button"
             className={styles.primary}
             disabled={state.kind === "working"}
-            onClick={() => void read(account.address)}
+            onClick={() => void read()}
           >
             {state.kind === "working" ? "Reading…" : "Read the exploit"}
           </button>
@@ -189,7 +179,7 @@ function readable(text: string): string {
 }
 
 function describe(err: unknown): string {
-  if (err instanceof OwnerReadError) return err.message;
+  if (err instanceof OwnerReadError || err instanceof OwnerKeyError) return err.message;
   if (err instanceof NoAccessError) return "Sui does not allow this address to read the exploit.";
   const message = err instanceof Error ? err.message : "";
   if (/reject|denied|cancel/i.test(message)) return "You declined the signature. Nothing was read.";
