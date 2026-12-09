@@ -74,12 +74,55 @@ Execution rules:
   `CREATE(deployer, i)`, otherwise the run fails.
 - Each `"new"` step first fixes the attacker nonce to the number of earlier `"new"` steps (failed ones
   count), so the address must be `CREATE(attacker, k)`.
-- Each asset is measured after `setup` and after the PoC. Native balance is the account balance;
-  an ERC-20 balance is `balanceOf(holder)` called by `deployer` with its state changes discarded. A
-  `balanceOf` that reverts or does not return 32 bytes fails the run (an error, never a verdict).
-- Per asset, `scopeLoss` = scope balance before minus after; `attackerGain` = attacker plus the
-  contracts the PoC deployed with `"new"`, after minus before. Both are signed decimals.
-- `pass` is true when, for some asset, `scopeLoss > 0` and `attackerGain > 0`.
+- Each asset is measured three times: after the contracts are deployed and before `setup` (P0),
+  after `setup` and before the PoC (P1), and after the PoC (P2). Native balance is the account
+  balance; an ERC-20 balance is `balanceOf(holder)` called by `deployer` with its state changes
+  discarded. A `balanceOf` that reverts or does not return 32 bytes fails the run (an error, never a
+  verdict).
+- The scope balance is the sum over the `scope` contracts; the attacker balance is the attacker
+  account plus the contracts the PoC deployed with `"new"` (zero at P0 and P1).
+- Per asset, `scopeLoss` = scope balance at P1 minus at P2, and `attackerGain` = the smaller of
+  (attacker at P2 minus P0) and (attacker at P2 minus P1). Both are signed decimals.
+- `pass` is true when `attackerGain >= 0` for every asset and, for some asset, `scopeLoss > 0` and
+  `attackerGain > 0`.
+
+What this rule means for a spec author:
+- Depositing in `setup` and withdrawing the same amount in the PoC is not a pass (measured against P0).
+- Tokens given to the attacker in `setup` and left alone are not a gain (measured against P1).
+- A swap or a loan that hands over one listed token for another is not a pass: the attacker loses
+  the token it hands over.
+- List in `assets` every asset the scope takes or pays, native included. A swap paid in an asset
+  that is not listed looks like a free gain and is a pass.
+- `setup` and constructors must not credit the attacker inside a contract (for example
+  `depositFor(attacker)` paid by the owner), nor fund the addresses its PoC will deploy
+  (`CREATE(attacker, k)`): that credit counts as a gain.
+- Do not list in `assets` a token that a contract pays to any caller as a reward, or a token with a
+  public `mint`: the attacker's gain in it is not an exploit of the scope.
+- A deposit made in `setup` that stays locked after a real drain of another asset makes the
+  attacker's balance negative in that asset, and the PoC is a `fail`. The PoC can withdraw the deposit
+  if the contract allows it.
+
+What this rule means for a researcher:
+- The rule does not compare prices between assets. An exploit that must spend part of any listed
+  asset (collateral for an undercollateralized loan, a swap at a manipulated price, a fee paid in
+  the native asset) is a `fail`, even when what it takes is worth more.
+
+Block environment, identical in `@blindpoc/core` and in the enclave, for every call (deploys,
+`setup`, PoC steps and `balanceOf` reads):
+
+| Opcode | Value |
+|---|---|
+| `NUMBER` | 1 |
+| `TIMESTAMP` | 1767225600 (2026-01-01 00:00:00 UTC) |
+| `GASLIMIT` | 30000000 |
+| `BASEFEE` | 0 |
+| `BLOBBASEFEE` | 1 (excess blob gas 0) |
+| `PREVRANDAO` | 0 |
+| `COINBASE` | `0x0000000000000000000000000000000000000000` |
+| `CHAINID` | 1 |
+| `BLOCKHASH(0)` | `0x0000000000000000000000000000000000000000000000000000000000000000` (the only earlier block) |
+
+A contract that depends on time or on the block sees these values and no others.
 
 ### Spec examples
 
