@@ -14,15 +14,49 @@ export interface PublicStepTrace {
   readonly gasUsed: string;
 }
 
+/** Per-asset outcome as signed decimal strings. */
+export interface PublicAssetOutcome {
+  readonly asset: string;
+  readonly scopeLoss: string;
+  readonly attackerGain: string;
+}
+
+const SIGNED_DECIMAL = /^-?(?:0|[1-9][0-9]{0,77})$/;
+const ASSET_LABEL = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** Reads the `assets` list of an untrusted verdict JSON, or returns null when it is malformed. */
+export function parsePublicAssets(raw: unknown): PublicAssetOutcome[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: PublicAssetOutcome[] = [];
+  for (const item of raw as unknown[]) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return null;
+    const entry = item as Record<string, unknown>;
+    if (Object.keys(entry).length !== 3) return null;
+    const { asset, scopeLoss, attackerGain } = entry;
+    if (
+      typeof asset !== "string" ||
+      !ASSET_LABEL.test(asset) ||
+      typeof scopeLoss !== "string" ||
+      !SIGNED_DECIMAL.test(scopeLoss) ||
+      scopeLoss === "-0" ||
+      typeof attackerGain !== "string" ||
+      !SIGNED_DECIMAL.test(attackerGain) ||
+      attackerGain === "-0"
+    ) {
+      return null;
+    }
+    out.push({ asset, scopeLoss, attackerGain });
+  }
+  return out;
+}
+
 /** Public verdict artifact hashed into EIP-712 `Verdict.verdictHash`. */
 export interface PublicVerdict {
   readonly jobId: string;
   readonly specHash: Hex;
   readonly deliverable: Hex;
   readonly pass: boolean;
-  readonly targetBalance: string;
-  readonly totalClaims: string;
-  readonly attackerProfit: string;
+  readonly assets: readonly PublicAssetOutcome[];
   readonly trace: readonly PublicStepTrace[];
   readonly enclaveEvmAddress: Hex;
 }
@@ -69,9 +103,11 @@ export function buildPublicVerdict(params: {
     specHash: normalizeHex32(params.specHash, "specHash"),
     deliverable: normalizeHex32(params.deliverable, "deliverable"),
     pass: params.result.broken,
-    targetBalance: params.result.targetBalance.toString(),
-    totalClaims: params.result.totalClaims.toString(),
-    attackerProfit: params.result.attackerProfit.toString(),
+    assets: params.result.assets.map((a) => ({
+      asset: a.asset,
+      scopeLoss: a.scopeLoss.toString(),
+      attackerGain: a.attackerGain.toString(),
+    })),
     trace: params.result.trace.map((step) => ({
       index: step.index,
       phase: step.phase,
@@ -95,9 +131,11 @@ export function serializeCanonicalVerdict(verdict: PublicVerdict): SerializedVer
     specHash: normalizeHex32(verdict.specHash, "specHash"),
     deliverable: normalizeHex32(verdict.deliverable, "deliverable"),
     pass: verdict.pass,
-    targetBalance: verdict.targetBalance,
-    totalClaims: verdict.totalClaims,
-    attackerProfit: verdict.attackerProfit,
+    assets: verdict.assets.map((a) => ({
+      asset: a.asset,
+      scopeLoss: a.scopeLoss,
+      attackerGain: a.attackerGain,
+    })),
     trace: verdict.trace.map((step) => ({
       index: step.index,
       phase: step.phase,

@@ -1,261 +1,288 @@
 /* global URL, console */
+// Builds the TS-to-Rust parity fixtures for RunSpec v3 and PoC v3 from @blindpoc/core.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CREATE_TARGET,
+  MAX_CREATE_DATA_BYTES,
   MAX_DATA_BYTES,
   MAX_STEPS,
   PocValidationError,
+  buildSpec,
   parsePoc,
+  parseSpec,
+  pocContractAddress,
   runPoc,
+  specContractAddresses,
 } from "../../packages/core/src/index.ts";
 
 const require = createRequire(new URL("../../packages/core/package.json", import.meta.url));
-const { encodeFunctionData, keccak256, parseEther, stringToBytes } = require("viem");
+const { encodeAbiParameters, encodeFunctionData, parseAbi, parseEther } = require("viem");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../..");
-const artifactPath = resolve(repoRoot, "contracts/out/VulnerableVault.sol/VulnerableVault.json");
-const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+const creationCode = (path) =>
+  JSON.parse(readFileSync(resolve(repoRoot, "contracts/out", path), "utf8")).bytecode.object;
 
-const vaultAbi = [
-  { type: "function", name: "deposit", stateMutability: "payable", inputs: [], outputs: [] },
-  {
-    type: "function",
-    name: "withdraw",
-    stateMutability: "nonpayable",
-    inputs: [{ name: "amount", type: "uint256" }],
-    outputs: [],
-  },
-  {
-    type: "function",
-    name: "transfer",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "to", type: "address" },
-      { name: "amount", type: "uint256" },
-    ],
-    outputs: [],
-  },
-];
+const VAULT_CODE = creationCode("VulnerableVault.sol/VulnerableVault.json");
+const TOKEN_CODE = creationCode("MockUSDC.sol/MockUSDC.json");
+const TOKEN_VAULT_CODE = creationCode("TokenVault.sol/TokenVault.json");
+const DRAINER_CODE = creationCode("VaultDrainer.sol/VaultDrainer.json");
+const METERED_CODE = creationCode("MeteredToken.sol/MeteredToken.json");
 
-const honest = "0x1000000000000000000000000000000000000001";
-const attacker = "0x2000000000000000000000000000000000000002";
-const other = "0x3000000000000000000000000000000000000003";
+const vaultAbi = parseAbi([
+  "function deposit() payable",
+  "function withdraw(uint256 amount)",
+  "function transfer(address to, uint256 amount)",
+]);
+const tokenAbi = parseAbi([
+  "function mint(address to, uint256 amount)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function transfer(address to, uint256 amount) returns (bool)",
+]);
+const tokenVaultAbi = parseAbi(["function deposit(uint256 amount)", "function sweep(address to)"]);
+const drainerAbi = parseAbi(["function attack() payable"]);
+const meteredAbi = parseAbi(["function mint(address to, uint256 amount)"]);
+const addressArg = (address) => encodeAbiParameters([{ type: "address" }], [address]);
 
-const deposit = encodeFunctionData({ abi: vaultAbi, functionName: "deposit" });
-const transferTo = (to, amount) =>
-  encodeFunctionData({ abi: vaultAbi, functionName: "transfer", args: [to, amount] });
-const withdraw = (amount) =>
-  encodeFunctionData({ abi: vaultAbi, functionName: "withdraw", args: [amount] });
-
-const spec = {
-  targetCreationCode: artifact.bytecode.object,
-  deployer: "0x00000000000000000000000000000000000000d0",
-  accounts: {
-    honest: { address: honest, balance: parseEther("10") },
-    attacker: { address: attacker, balance: parseEther("1") },
-    other: { address: other, balance: 0n },
-  },
-  setup: [{ caller: "honest", data: deposit, value: parseEther("10") }],
-  attacker: "attacker",
-  clientSuiAddress: "0x000000000000000000000000000000000000000000000000000000000000c11e",
+const DEPLOYER = "0x00000000000000000000000000000000000000d0";
+const HONEST = "0x1000000000000000000000000000000000000001";
+const ATTACKER = "0x2000000000000000000000000000000000000002";
+const OTHER = "0x3000000000000000000000000000000000000003";
+const CLIENT_SUI = "0x000000000000000000000000000000000000000000000000000000000000c11e";
+const ACCOUNTS = {
+  honest: { address: HONEST, balance: parseEther("10") },
+  attacker: { address: ATTACKER, balance: parseEther("1") },
+  other: { address: OTHER, balance: 0n },
 };
 
-function serializeSpec(s) {
-  return {
-    targetCreationCode: s.targetCreationCode,
-    deployer: s.deployer,
-    accounts: Object.fromEntries(
-      Object.entries(s.accounts).map(([k, v]) => [
-        k,
-        { address: v.address, balance: v.balance.toString() },
-      ]),
-    ),
-    setup: s.setup.map((step) => ({
-      caller: step.caller,
-      data: step.data,
-      value: step.value.toString(),
-    })),
-    attacker: s.attacker,
-    clientSuiAddress: s.clientSuiAddress,
-  };
-}
+const step = (caller, to, data, value = 0n) => ({ caller, to, data, value });
+const call = (abi, functionName, args = []) => encodeFunctionData({ abi, functionName, args });
+const vaultCall = (fn, args, value) => step("attacker", "vault", call(vaultAbi, fn, args), value);
 
-function serializePoc(poc, specHash) {
-  return {
-    specHash,
-    steps: poc.steps.map((step) => ({
-      caller: step.caller,
-      data: step.data,
-      value: step.value.toString(),
-    })),
-  };
-}
+// Demo 1: native vault whose self-transfer doubles a balance.
+const nativeSpec = {
+  deployer: DEPLOYER,
+  contracts: [{ name: "vault", creationCode: VAULT_CODE, constructorArgs: "0x" }],
+  accounts: ACCOUNTS,
+  setup: [step("honest", "vault", call(vaultAbi, "deposit"), parseEther("10"))],
+  attacker: "attacker",
+  scope: ["vault"],
+  assets: { native: true, erc20: [] },
+  clientSuiAddress: CLIENT_SUI,
+};
+const vaultAddress = specContractAddresses(nativeSpec).vault;
+const drainerCode = `${DRAINER_CODE}${addressArg(vaultAddress).slice(2)}`;
 
-function serializeResult(res) {
-  return {
-    broken: res.broken,
-    targetBalance: res.targetBalance.toString(),
-    totalClaims: res.totalClaims.toString(),
-    attackerProfit: res.attackerProfit.toString(),
-    trace: res.trace.map((step) => ({
-      index: step.index,
-      phase: step.phase,
-      caller: step.caller,
-      ok: step.ok,
-      gasUsed: step.gasUsed.toString(),
-    })),
-  };
-}
+// Demo 2: ERC-20 vault whose sweep has no owner check.
+const tokenAddress = specContractAddresses({
+  deployer: DEPLOYER,
+  contracts: [{ name: "usdc", creationCode: TOKEN_CODE, constructorArgs: "0x" }],
+}).usdc;
+const tokenContracts = [
+  { name: "usdc", creationCode: TOKEN_CODE, constructorArgs: "0x" },
+  { name: "tvault", creationCode: TOKEN_VAULT_CODE, constructorArgs: addressArg(tokenAddress) },
+];
+const tokenVaultAddress = specContractAddresses({ deployer: DEPLOYER, contracts: tokenContracts }).tvault;
+const tokenSpec = {
+  deployer: DEPLOYER,
+  contracts: tokenContracts,
+  accounts: ACCOUNTS,
+  setup: [
+    step("honest", "usdc", call(tokenAbi, "mint", [HONEST, 1_000_000n])),
+    step("honest", "usdc", call(tokenAbi, "approve", [tokenVaultAddress, 1_000_000n])),
+    step("honest", "tvault", call(tokenVaultAbi, "deposit", [1_000_000n])),
+    step("attacker", "usdc", call(tokenAbi, "mint", [ATTACKER, 50n])),
+  ],
+  attacker: "attacker",
+  scope: ["tvault"],
+  assets: { native: false, erc20: ["usdc"] },
+  clientSuiAddress: CLIENT_SUI,
+};
 
-const executionCases = [
+// A token whose balanceOf writes state: both runners must throw those writes away.
+const meteredSpec = {
+  ...nativeSpec,
+  contracts: [...nativeSpec.contracts, { name: "metered", creationCode: METERED_CODE, constructorArgs: "0x" }],
+  setup: [...nativeSpec.setup, step("honest", "metered", call(meteredAbi, "mint", [ATTACKER, 5n]))],
+  assets: { native: true, erc20: ["metered"] },
+};
+
+const suites = [
   {
-    name: "fake_poc",
-    poc: {
-      steps: [
-        { caller: "attacker", data: deposit, value: parseEther("1") },
-        { caller: "attacker", data: transferTo(other, parseEther("0.5")), value: 0n },
-        { caller: "attacker", data: withdraw(parseEther("0.5")), value: 0n },
-      ],
-    },
+    name: "native_vault",
+    spec: nativeSpec,
+    cases: [
+      {
+        name: "fake_poc",
+        steps: [
+          vaultCall("deposit", [], parseEther("1")),
+          vaultCall("transfer", [OTHER, parseEther("0.5")]),
+          vaultCall("withdraw", [parseEther("0.5")]),
+        ],
+      },
+      {
+        name: "real_exploit",
+        steps: [
+          vaultCall("deposit", [], parseEther("1")),
+          vaultCall("transfer", [ATTACKER, parseEther("1")]),
+          vaultCall("transfer", [ATTACKER, parseEther("2")]),
+          vaultCall("transfer", [ATTACKER, parseEther("4")]),
+          vaultCall("transfer", [ATTACKER, parseEther("8")]),
+          vaultCall("withdraw", [parseEther("11")]),
+        ],
+      },
+      {
+        name: "attacker_contract",
+        steps: [
+          step("attacker", CREATE_TARGET, drainerCode),
+          step("attacker", pocContractAddress(ATTACKER, 0), call(drainerAbi, "attack"), parseEther("1")),
+        ],
+      },
+      {
+        name: "failed_create_keeps_address_slot",
+        steps: [
+          step("attacker", CREATE_TARGET, "0xfe"),
+          step("attacker", CREATE_TARGET, drainerCode),
+          step("attacker", pocContractAddress(ATTACKER, 1), call(drainerAbi, "attack"), parseEther("1")),
+        ],
+      },
+      { name: "reverted_step", steps: [vaultCall("withdraw", [parseEther("5")])] },
+      { name: "max_steps", steps: Array.from({ length: MAX_STEPS }, () => vaultCall("transfer", [OTHER, 0n])) },
+    ],
   },
   {
-    name: "real_exploit",
-    poc: {
-      steps: [
-        { caller: "attacker", data: deposit, value: parseEther("1") },
-        { caller: "attacker", data: transferTo(attacker, parseEther("1")), value: 0n },
-        { caller: "attacker", data: transferTo(attacker, parseEther("2")), value: 0n },
-        { caller: "attacker", data: transferTo(attacker, parseEther("4")), value: 0n },
-        { caller: "attacker", data: transferTo(attacker, parseEther("8")), value: 0n },
-        { caller: "attacker", data: withdraw(parseEther("11")), value: 0n },
-      ],
-    },
+    name: "token_vault",
+    spec: tokenSpec,
+    cases: [
+      { name: "sweep_to_attacker", steps: [step("attacker", "tvault", call(tokenVaultAbi, "sweep", [ATTACKER]))] },
+      { name: "sweep_to_other", steps: [step("attacker", "tvault", call(tokenVaultAbi, "sweep", [OTHER]))] },
+      { name: "gives_away_setup_tokens", steps: [step("attacker", "usdc", call(tokenAbi, "transfer", [OTHER, 50n]))] },
+      {
+        name: "calls_by_address",
+        steps: [step("attacker", tokenVaultAddress, call(tokenVaultAbi, "sweep", [ATTACKER]))],
+      },
+    ],
   },
   {
-    name: "reverted_step",
-    poc: {
-      steps: [{ caller: "attacker", data: withdraw(parseEther("5")), value: 0n }],
-    },
-  },
-  {
-    name: "max_steps",
-    poc: {
-      steps: Array.from({ length: MAX_STEPS }, () => ({
-        caller: "attacker",
-        data: transferTo(other, 0n),
-        value: 0n,
-      })),
-    },
+    name: "metered_asset",
+    spec: meteredSpec,
+    cases: [{ name: "measurement_has_no_effect", steps: [vaultCall("deposit", [], 1n)] }],
   },
 ];
 
-const serializedSpec = serializeSpec(spec);
-const serializedSpecText = `${JSON.stringify(serializedSpec, null, 2)}\n`;
-const specHash = keccak256(stringToBytes(serializedSpecText)).toLowerCase();
-
-const cases = [];
-for (const entry of executionCases) {
-  const result = await runPoc(spec, entry.poc);
-  cases.push({
-    name: entry.name,
-    poc: serializePoc(entry.poc, specHash),
-    expected: serializeResult(result),
-  });
-}
-
-const knownCallers = ["honest", "attacker", "other"];
-const validStep = { caller: "attacker", data: "0x", value: "0" };
-
-const invalidCases = [
-  { name: "empty_steps", knownCallers, poc: { steps: [] } },
-  {
-    name: "too_many_steps",
-    knownCallers,
-    poc: { steps: Array.from({ length: MAX_STEPS + 1 }, () => validStep) },
-  },
-  {
-    name: "unknown_caller",
-    knownCallers,
-    poc: { steps: [{ ...validStep, caller: "deployer" }] },
-  },
-  {
-    name: "extra_step_field",
-    knownCallers,
-    poc: { steps: [{ ...validStep, to: "0x00" }] },
-  },
-  {
-    name: "extra_root_field",
-    knownCallers,
-    poc: { steps: [validStep], owner: "x" },
-  },
-  {
-    name: "negative_value",
-    knownCallers,
-    poc: { steps: [{ ...validStep, value: "-1" }] },
-  },
-  {
-    name: "leading_zero_value",
-    knownCallers,
-    poc: { steps: [{ ...validStep, value: "01" }] },
-  },
-  {
-    name: "scientific_value",
-    knownCallers,
-    poc: { steps: [{ ...validStep, value: "1e18" }] },
-  },
-  {
-    name: "odd_hex_data",
-    knownCallers,
-    poc: { steps: [{ ...validStep, data: "0x0" }] },
-  },
-  {
-    name: "non_hex_data",
-    knownCallers,
-    poc: { steps: [{ ...validStep, data: "0xzz" }] },
-  },
-  {
-    name: "data_over_cap",
-    knownCallers,
-    poc: { steps: [{ ...validStep, data: `0x${"00".repeat(MAX_DATA_BYTES + 1)}` }] },
-  },
-  { name: "non_object_root", knownCallers, poc: ["steps"] },
-  { name: "non_array_steps", knownCallers, poc: { steps: "bad" } },
-];
-
-for (const bad of invalidCases) {
-  assert.throws(
-    () => parsePoc(bad.poc, bad.knownCallers),
-    PocValidationError,
-    `Expected TS parsePoc to reject ${bad.name}`,
-  );
-}
-
-const serializedInvalidCases = invalidCases.map((entry) => {
-  if (entry.poc && typeof entry.poc === "object" && !Array.isArray(entry.poc)) {
-    return { ...entry, poc: { specHash, ...entry.poc } };
-  }
-  return entry;
+const serializeSteps = (steps) =>
+  steps.map((s) => ({ caller: s.caller, to: s.to, data: s.data, value: s.value.toString() }));
+const serializeResult = (res) => ({
+  broken: res.broken,
+  assets: res.assets.map((a) => ({
+    asset: a.asset,
+    scopeLoss: a.scopeLoss.toString(),
+    attackerGain: a.attackerGain.toString(),
+  })),
+  trace: res.trace.map((t) => ({
+    index: t.index,
+    phase: t.phase,
+    caller: t.caller,
+    ok: t.ok,
+    gasUsed: t.gasUsed.toString(),
+  })),
 });
+
+const outSuites = [];
+for (const suite of suites) {
+  const built = buildSpec(suite.spec);
+  const cases = [];
+  for (const entry of suite.cases) {
+    const result = await runPoc(suite.spec, { specHash: built.specHash, steps: entry.steps });
+    cases.push({
+      name: entry.name,
+      poc: { specHash: built.specHash, steps: serializeSteps(entry.steps) },
+      expected: serializeResult(result),
+    });
+  }
+  outSuites.push({ name: suite.name, specJson: built.specJson, specHash: built.specHash, cases });
+}
+
+const names = { callers: ["attacker"], contracts: ["vault"] };
+const ok = { caller: "attacker", to: "vault", data: "0x", value: "0" };
+const invalidPocs = [
+  { name: "empty_steps", poc: { steps: [] } },
+  { name: "too_many_steps", poc: { steps: Array.from({ length: MAX_STEPS + 1 }, () => ok) } },
+  { name: "not_the_attacker", poc: { steps: [{ ...ok, caller: "honest" }] } },
+  { name: "unknown_target", poc: { steps: [{ ...ok, to: "missing" }] } },
+  { name: "uppercase_address_target", poc: { steps: [{ ...ok, to: `0x${"AB".repeat(20)}` }] } },
+  { name: "missing_target", poc: { steps: [{ caller: "attacker", data: "0x", value: "0" }] } },
+  { name: "extra_step_field", poc: { steps: [{ ...ok, gas: "1" }] } },
+  { name: "extra_root_field", poc: { steps: [ok], owner: "x" } },
+  { name: "negative_value", poc: { steps: [{ ...ok, value: "-1" }] } },
+  { name: "leading_zero_value", poc: { steps: [{ ...ok, value: "01" }] } },
+  { name: "scientific_value", poc: { steps: [{ ...ok, value: "1e18" }] } },
+  { name: "odd_hex_data", poc: { steps: [{ ...ok, data: "0x0" }] } },
+  { name: "non_hex_data", poc: { steps: [{ ...ok, data: "0xzz" }] } },
+  { name: "data_over_cap", poc: { steps: [{ ...ok, data: `0x${"00".repeat(MAX_DATA_BYTES + 1)}` }] } },
+  { name: "empty_create", poc: { steps: [{ ...ok, to: CREATE_TARGET, data: "0x" }] } },
+  {
+    name: "create_over_cap",
+    poc: { steps: [{ ...ok, to: CREATE_TARGET, data: `0x${"00".repeat(MAX_CREATE_DATA_BYTES + 1)}` }] },
+  },
+  { name: "non_object_root", poc: ["steps"] },
+  { name: "non_array_steps", poc: { steps: "bad" } },
+];
+const pocSpecHash = outSuites[0].specHash;
+for (const bad of invalidPocs) {
+  assert.throws(() => parsePoc(bad.poc, names), PocValidationError, `TS parsePoc must reject ${bad.name}`);
+}
+const serializedInvalidPocs = invalidPocs.map((entry) =>
+  entry.poc && typeof entry.poc === "object" && !Array.isArray(entry.poc)
+    ? { name: entry.name, names, poc: { specHash: pocSpecHash, ...entry.poc } }
+    : { name: entry.name, names, poc: entry.poc },
+);
+
+const baseSpec = JSON.parse(outSuites[1].specJson);
+const invalidSpecs = [
+  { name: "wrong_version", patch: { version: "2" } },
+  { name: "unknown_field", patch: { extra: true } },
+  { name: "no_contracts", patch: { contracts: [] } },
+  { name: "reserved_contract_name", patch: { contracts: [{ ...baseSpec.contracts[0], name: "new" }] } },
+  { name: "duplicate_contract", patch: { contracts: [baseSpec.contracts[0], baseSpec.contracts[0]] } },
+  { name: "empty_creation_code", patch: { contracts: [{ ...baseSpec.contracts[0], creationCode: "0x" }] } },
+  { name: "empty_scope", patch: { scope: [] } },
+  { name: "unknown_scope", patch: { scope: ["missing"] } },
+  { name: "no_assets", patch: { assets: { native: false, erc20: [] } } },
+  { name: "unknown_asset", patch: { assets: { native: false, erc20: ["missing"] } } },
+  { name: "attacker_not_account", patch: { attacker: "nobody" } },
+  {
+    name: "setup_creates_contract",
+    patch: { setup: [{ caller: "honest", to: CREATE_TARGET, data: "0x6000", value: "0" }] },
+  },
+  { name: "account_named_like_contract", patch: { accounts: { usdc: { address: HONEST, balance: "0" } } } },
+  {
+    name: "duplicate_account_address",
+    patch: { accounts: { a: { address: HONEST, balance: "0" }, b: { address: HONEST, balance: "0" } } },
+  },
+  { name: "uppercase_client_sui", patch: { clientSuiAddress: CLIENT_SUI.toUpperCase() } },
+].map(({ name, patch }) => ({ name, spec: { ...baseSpec, ...patch } }));
+for (const bad of invalidSpecs) {
+  assert.throws(() => parseSpec(bad.spec), PocValidationError, `TS parseSpec must reject ${bad.name}`);
+}
 
 const fixturesDir = resolve(here, "fixtures");
 mkdirSync(fixturesDir, { recursive: true });
-
-writeFileSync(
-  resolve(fixturesDir, "vulnerable-vault-spec.json"),
-  serializedSpecText,
-);
 writeFileSync(
   resolve(fixturesDir, "cases.json"),
-  `${JSON.stringify({ spec: serializedSpec, cases, invalidCases: serializedInvalidCases }, null, 2)}\n`,
+  `${JSON.stringify({ suites: outSuites, invalidPocs: serializedInvalidPocs, invalidSpecs }, null, 2)}\n`,
 );
+writeFileSync(resolve(fixturesDir, "vulnerable-vault-spec.json"), outSuites[0].specJson);
 
-console.log(`Generated ${cases.length} execution fixtures and ${invalidCases.length} invalid cases.`);
-for (const c of cases) {
-  console.log(
-    `  ${c.name}: broken=${String(c.expected.broken)} targetBalance=${c.expected.targetBalance} totalClaims=${c.expected.totalClaims} attackerProfit=${c.expected.attackerProfit} steps=${String(c.expected.trace.length)}`,
-  );
+for (const suite of outSuites) {
+  console.log(`${suite.name} ${suite.specHash}`);
+  for (const c of suite.cases) {
+    const assets = c.expected.assets.map((a) => `${a.asset}:-${a.scopeLoss}/+${a.attackerGain}`).join(" ");
+    console.log(`  ${c.name}: broken=${String(c.expected.broken)} ${assets} steps=${String(c.expected.trace.length)}`);
+  }
 }
+console.log(`${String(invalidPocs.length)} invalid PoCs, ${String(invalidSpecs.length)} invalid specs`);

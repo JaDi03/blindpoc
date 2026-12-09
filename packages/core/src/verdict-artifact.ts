@@ -1,6 +1,11 @@
 import { encodeAbiParameters, keccak256, stringToBytes, type Hex } from "viem";
 import { recoverVerdictSigner } from "./eip712.ts";
-import { serializeCanonicalVerdict, type PublicStepTrace, type PublicVerdict } from "./verdict.ts";
+import {
+  parsePublicAssets,
+  serializeCanonicalVerdict,
+  type PublicStepTrace,
+  type PublicVerdict,
+} from "./verdict.ts";
 
 /** The public, verifiable record of one verdict, as stored on Walrus. */
 export interface VerdictArtifact {
@@ -86,9 +91,7 @@ function parseVerdictJson(verdictJson: string): PublicVerdict {
     typeof raw.specHash !== "string" ||
     typeof raw.deliverable !== "string" ||
     typeof raw.pass !== "boolean" ||
-    typeof raw.targetBalance !== "string" ||
-    typeof raw.totalClaims !== "string" ||
-    typeof raw.attackerProfit !== "string" ||
+    parsePublicAssets(raw.assets) === null ||
     !Array.isArray(raw.trace) ||
     typeof raw.enclaveEvmAddress !== "string"
   ) {
@@ -111,9 +114,7 @@ function parseVerdictJson(verdictJson: string): PublicVerdict {
     specHash: raw.specHash as Hex,
     deliverable: raw.deliverable as Hex,
     pass: raw.pass,
-    targetBalance: raw.targetBalance,
-    totalClaims: raw.totalClaims,
-    attackerProfit: raw.attackerProfit,
+    assets: parsePublicAssets(raw.assets) ?? [],
     trace,
     enclaveEvmAddress: raw.enclaveEvmAddress as Hex,
   };

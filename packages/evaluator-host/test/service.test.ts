@@ -83,18 +83,20 @@ const SEAL_RESPONSES_HEX = "cd".repeat(80);
 const ENCODED_REQUEST_HEX = "ef".repeat(80);
 
 const SAMPLE_SPEC: RunSpec = {
-  targetCreationCode: "0x6080604052",
   deployer: "0x00000000000000000000000000000000000000d0",
+  contracts: [{ name: "target", creationCode: "0x6080604052", constructorArgs: "0x" }],
   accounts: {
     attacker: { address: "0x2000000000000000000000000000000000000002", balance: 1_000_000n },
   },
   setup: [],
   attacker: "attacker",
+  scope: ["target"],
+  assets: { native: true, erc20: [] },
   clientSuiAddress: CLIENT_SUI,
 };
 const BUILT_SPEC = buildSpec(SAMPLE_SPEC);
 const BUILT_POC = buildPoc(BUILT_SPEC.specHash, [
-  { caller: "attacker", data: "0xd0e30db0", value: 1n },
+  { caller: "attacker", to: "target", data: "0xd0e30db0", value: 1n },
 ]);
 
 interface FakeEnclaveBehavior {
@@ -189,9 +191,13 @@ async function startFakeEnclave(
             enclaveEvmAddress,
             result: {
               broken: behavior.pass,
-              targetBalance: behavior.pass ? 0n : 1_000_000n,
-              totalClaims: 1_000_000n,
-              attackerProfit: behavior.pass ? 1_000_000n : 0n,
+              assets: [
+                {
+                  asset: "native",
+                  scopeLoss: behavior.pass ? 1_000_000n : 0n,
+                  attackerGain: behavior.pass ? 1_000_000n : 0n,
+                },
+              ],
               trace: [{ index: 0, phase: "poc", caller: "attacker", ok: true, gasUsed: 23871n }],
             },
           });
@@ -932,7 +938,7 @@ void describe("EvaluatorHostService", () => {
         specHash: BUILT_SPEC.specHash,
         deliverable: BUILT_POC.deliverable,
         enclaveEvmAddress: evmAddr,
-        result: { broken: true, targetBalance: 0n, totalClaims: 1n, attackerProfit: 1n, trace: [] },
+        result: { broken: true, assets: [{ asset: "native", scopeLoss: 1n, attackerGain: 1n }], trace: [] },
       });
       const ser = serializeCanonicalVerdict(verdict);
       const desc = formatDescription(1n, BUILT_SPEC.specHash);
@@ -2027,7 +2033,7 @@ void describe("EvaluatorHostService public verdicts on Walrus", () => {
           specHash: BUILT_SPEC.specHash,
           deliverable: BUILT_POC.deliverable,
           enclaveEvmAddress: evmAddr,
-          result: { broken: true, targetBalance: 0n, totalClaims: 1n, attackerProfit: 1n, trace: [] },
+          result: { broken: true, assets: [{ asset: "native", scopeLoss: 1n, attackerGain: 1n }], trace: [] },
         });
         const descriptionHash = keccak256(stringToBytes(`job ${jobId}`));
         const { verdictHash } = serializeCanonicalVerdict(verdict);

@@ -1,6 +1,7 @@
 import {
   assertLoopbackEnclaveUrl,
   parseDescription,
+  parsePublicAssets,
   recoverVerdictSigner,
   serializeCanonicalVerdict,
   type PublicVerdict,
@@ -158,9 +159,7 @@ export class EnclaveHttpClient {
       typeof rawVerdict.specHash !== "string" ||
       typeof rawVerdict.deliverable !== "string" ||
       typeof rawVerdict.pass !== "boolean" ||
-      typeof rawVerdict.targetBalance !== "string" ||
-      typeof rawVerdict.totalClaims !== "string" ||
-      typeof rawVerdict.attackerProfit !== "string" ||
+      parsePublicAssets(rawVerdict.assets) === null ||
       !Array.isArray(rawVerdict.trace) ||
       typeof rawVerdict.enclaveEvmAddress !== "string"
     ) {
@@ -173,9 +172,7 @@ export class EnclaveHttpClient {
       specHash: rawVerdict.specHash.toLowerCase() as Hex,
       deliverable: rawVerdict.deliverable.toLowerCase() as Hex,
       pass: rawVerdict.pass,
-      targetBalance: rawVerdict.targetBalance,
-      totalClaims: rawVerdict.totalClaims,
-      attackerProfit: rawVerdict.attackerProfit,
+      assets: parsePublicAssets(rawVerdict.assets) ?? [],
       trace: rawVerdict.trace.map((step: unknown) => {
         if (
           !isRecord(step) ||

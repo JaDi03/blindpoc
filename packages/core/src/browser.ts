@@ -1,6 +1,9 @@
 // Browser entry: PoC format, Seal identity and Arc ABIs, without the EVM runner or Node-only code.
 export {
+  CREATE_TARGET,
+  MAX_CREATE_DATA_BYTES,
   MAX_DATA_BYTES,
+  MAX_POC_BYTES,
   MAX_STEPS,
   PocValidationError,
   buildPoc,
@@ -8,6 +11,8 @@ export {
   type BuiltPoc,
   type Poc,
   type PocStep,
+  type StepNames,
 } from "./runner/poc-format.ts";
+export * from "./runner/spec-format.ts";
 export { buildPocBoxSealIdWithNonce } from "./sui/poc-box-seal-id.ts";
 export { AGENTIC_ESCROW_ABI, BOUNTY_POOL_ABI, MULTICALL3_FROM_ABI } from "./arc/abis.ts";
