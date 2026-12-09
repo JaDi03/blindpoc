@@ -3,7 +3,8 @@
 
 use core::fmt;
 use fastcrypto::encoding::Encoding;
-use revm::context::{CfgEnv, Context, TxEnv};
+use revm::context::{BlockEnv, CfgEnv, Context, TxEnv};
+use revm::context_interface::block::BlobExcessGasAndPrice;
 use revm::context_interface::result::{EVMError, ExecutionResult, InvalidTransaction, Output};
 use revm::context_interface::{ContextTr, JournalTr};
 use revm::database::InMemoryDB;
@@ -13,7 +14,7 @@ use revm::handler::{EvmTr, EvmTrError, FrameResult, FrameTr, Handler, MainnetHan
 use revm::interpreter::interpreter_action::FrameInit;
 use revm::interpreter::InitialAndFloorGas;
 use revm::primitives::{
-    hardfork::SpecId, ruint::aliases::U512, Address, Bytes, TxKind, KECCAK_EMPTY, U256,
+    hardfork::SpecId, ruint::aliases::U512, Address, Bytes, TxKind, B256, KECCAK_EMPTY, U256,
 };
 use revm::state::{AccountInfo, Bytecode, EvmState};
 use revm::{ExecuteEvm, MainBuilder, MainContext};
@@ -25,6 +26,19 @@ use std::str::FromStr;
 pub const MAX_STEPS: usize = 16;
 pub const MAX_SETUP_STEPS: usize = 64;
 pub const STEP_GAS_LIMIT: u64 = 5_000_000;
+/// Fixed block environment of every call a run makes: deploys, setup, PoC steps and balance reads.
+pub const BLOCK_NUMBER: u64 = 1;
+/// 2026-01-01 00:00:00 UTC
+pub const BLOCK_TIMESTAMP: u64 = 1_767_225_600;
+pub const BLOCK_GAS_LIMIT: u64 = 30_000_000;
+pub const BLOCK_BASE_FEE: u64 = 0;
+/// Blob base fee when the excess blob gas is zero.
+pub const BLOCK_BLOB_BASE_FEE: u128 = 1;
+pub const BLOCK_PREV_RANDAO: B256 = B256::ZERO;
+pub const BLOCK_COINBASE: Address = Address::ZERO;
+pub const BLOCK_CHAIN_ID: u64 = 1;
+/// Hash BLOCKHASH returns for the block before the fixed one.
+pub const BLOCK_PREVIOUS_HASH: B256 = B256::ZERO;
 pub const MAX_DATA_BYTES: usize = 8 * 1024;
 /// Creation code a PoC step may deploy (EIP-170 runtime size).
 pub const MAX_CREATE_DATA_BYTES: usize = 24 * 1024;
@@ -73,6 +87,21 @@ impl SignedAmount {
 }
 
 impl SignedAmount {
+    /// The smaller of two amounts; a negative amount is always strictly below zero here.
+    pub fn smaller(self, other: Self) -> Self {
+        let other_is_smaller = match (self.negative, other.negative) {
+            (false, false) => other.magnitude < self.magnitude,
+            (true, true) => other.magnitude > self.magnitude,
+            (true, false) => false,
+            (false, true) => true,
+        };
+        if other_is_smaller {
+            other
+        } else {
+            self
+        }
+    }
+
     /// True when the amount is strictly above zero.
     pub fn is_positive(&self) -> bool {
         !self.negative && !self.magnitude.is_zero()
@@ -196,13 +225,15 @@ pub struct AssetOutcome {
     pub asset: String,
     /// What the scope contracts lost; negative when they gained.
     pub scope_loss: SignedAmount,
-    /// What the attacker and the contracts it deployed gained; negative when they lost.
+    /// What the attacker and the contracts it deployed gained: the smaller of the change since
+    /// before setup and the change since after setup. Negative when they lost.
     pub attacker_gain: SignedAmount,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunResult {
-    /// True when, for some listed asset, the scope lost value and the attacker gained it.
+    /// True when the attacker lost nothing in any listed asset and, in some asset, the scope lost
+    /// and the attacker gained.
     pub broken: bool,
     pub assets: Vec<AssetOutcome>,
     pub trace: Vec<StepTrace>,
@@ -798,11 +829,26 @@ pub fn parse_spec(raw_json: &[u8]) -> Result<RunSpec, RunnerError> {
 fn configure_osaka_cfg(cfg: &mut CfgEnv) {
     cfg.set_spec_and_mainnet_gas_params(SpecId::OSAKA);
     cfg.disable_base_fee = true;
-    cfg.disable_block_gas_limit = true;
+    cfg.chain_id = BLOCK_CHAIN_ID;
     cfg.disable_eip3607 = true;
     cfg.disable_eip7623 = true;
     cfg.disable_nonce_check = true;
     cfg.disable_balance_check = false;
+}
+
+fn configure_fixed_block(block: &mut BlockEnv) {
+    block.number = U256::from(BLOCK_NUMBER);
+    block.beneficiary = BLOCK_COINBASE;
+    block.timestamp = U256::from(BLOCK_TIMESTAMP);
+    block.gas_limit = BLOCK_GAS_LIMIT;
+    block.basefee = BLOCK_BASE_FEE;
+    block.difficulty = U256::ZERO;
+    block.prevrandao = Some(BLOCK_PREV_RANDAO);
+    block.blob_excess_gas_and_price = Some(BlobExcessGasAndPrice {
+        excess_blob_gas: 0,
+        blob_gasprice: BLOCK_BLOB_BASE_FEE,
+    });
+    block.slot_num = 0;
 }
 
 fn run_call_tx<CTX, INSP, INST, PRECOMPILES, FRAME>(
@@ -1027,7 +1073,7 @@ impl StepRunner<'_> {
 }
 
 /// Run the PoC against an isolated in-memory Osaka EVM instance and report, per listed asset,
-/// what the scope lost and what the attacker gained.
+/// what the scope lost and what the attacker gained, in the fixed block environment.
 pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
     check_spec(spec)?;
     let attacker_address = spec
@@ -1046,6 +1092,10 @@ pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
     }
 
     let mut db = InMemoryDB::default();
+    // the only block BLOCKHASH can see is the one before the fixed block, and its hash is zero
+    db.cache
+        .block_hashes
+        .insert(U256::from(BLOCK_NUMBER - 1), BLOCK_PREVIOUS_HASH);
     for acc in spec.accounts.values() {
         db.insert_account_info(
             acc.address,
@@ -1059,7 +1109,8 @@ pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
 
     let ctx = Context::mainnet()
         .with_db(db)
-        .modify_cfg_chained(configure_osaka_cfg);
+        .modify_cfg_chained(configure_osaka_cfg)
+        .modify_block_chained(configure_fixed_block);
     let mut evm: MainEvm = ctx.build_mainnet();
 
     let addresses = spec_contract_addresses(spec.deployer, spec.contracts.len());
@@ -1116,6 +1167,11 @@ pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
         .map(|name| address_of(name))
         .collect::<Result<Vec<_>, _>>()?;
 
+    let mut origin = Vec::with_capacity(assets.len());
+    for (_, source) in &assets {
+        origin.push(measure.sum(&mut evm, source, &[attacker_address])?);
+    }
+
     let mut runner = StepRunner {
         spec,
         contract_address: contract_address.clone(),
@@ -1140,20 +1196,24 @@ pub fn run_poc(spec: &RunSpec, poc: &Poc) -> Result<RunResult, RunnerError> {
     let mut holders = vec![attacker_address];
     holders.extend(runner.poc_contracts.iter().copied());
     let mut outcomes = Vec::with_capacity(assets.len());
-    for ((name, source), (scope_before, attacker_before)) in assets.iter().zip(before) {
+    for (((name, source), (scope_before, attacker_before)), attacker_origin) in
+        assets.iter().zip(before).zip(origin)
+    {
         let scope_after = measure.sum(&mut evm, source, &scope_addresses)?;
         let attacker_after = measure.sum(&mut evm, source, &holders)?;
         outcomes.push(AssetOutcome {
             asset: name.clone(),
             scope_loss: SignedAmount::diff(scope_before, scope_after),
-            attacker_gain: SignedAmount::diff(attacker_after, attacker_before),
+            attacker_gain: SignedAmount::diff(attacker_after, attacker_origin)
+                .smaller(SignedAmount::diff(attacker_after, attacker_before)),
         });
     }
 
     Ok(RunResult {
-        broken: outcomes
-            .iter()
-            .any(|a| a.scope_loss.is_positive() && a.attacker_gain.is_positive()),
+        broken: outcomes.iter().all(|a| !a.attacker_gain.negative)
+            && outcomes
+                .iter()
+                .any(|a| a.scope_loss.is_positive() && a.attacker_gain.is_positive()),
         assets: outcomes,
         trace: runner.trace,
     })
