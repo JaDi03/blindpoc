@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { ArcJob, ArcPool } from "@blindpoc/core";
+import { keccak256, type Hex } from "viem";
+import type { ArcIndexSnapshot, IndexedEntry, IndexedJobEvents, IndexedPool } from "../src/server/chain/arc-index.ts";
+import { ChainViews, type BoxState, type ChainReads } from "../src/server/chain/views.ts";
+
+const OWNER: Hex = "0x00000000000000000000000000000000000000d4";
+const HACKER: Hex = "0x00000000000000000000000000000000000000e5";
+const TX: Hex = `0x${"01".repeat(32)}`;
+const BOX: Hex = `0x${"0b".repeat(32)}`;
+
+function pool(overrides: Partial<ArcPool> = {}): ArcPool {
+  return {
+    owner: OWNER,
+    specHash: `0x${"aa".repeat(32)}`,
+    payout: 100n,
+    bond: 1n,
+    evaluationFee: 2n,
+    funds: 100n,
+    feeFunds: 10n,
+    endTime: 2_000n,
+    jobDuration: 60,
+    maxWinners: 1,
+    winners: 0,
+    active: 0,
+    ...overrides,
+  };
+}
+
+function job(status: number): ArcJob {
+  return {
+    id: 7n,
+    client: OWNER,
+    provider: HACKER,
+    evaluator: OWNER,
+    description: "",
+    budget: 0n,
+    expiredAt: 3_000n,
+    status: status as ArcJob["status"],
+    hook: OWNER,
+    deliverable: `0x${"cc".repeat(32)}`,
+    fundedAt: 1n,
+  };
+}
+
+function setup(jobEvents: IndexedJobEvents = {}) {
+  const indexedPool: IndexedPool = {
+    poolId: 1n,
+    owner: OWNER,
+    specHash: `0x${"aa".repeat(32)}`,
+    specUri: "walrus://spec",
+    txHash: TX,
+    blockNumber: 10n,
+  };
+  const entry: IndexedEntry = { poolId: 1n, jobId: 7n, whitehat: HACKER, txHash: TX, blockNumber: 11n };
+  const counts = { getPool: 0, getJob: 0, boxId: 0, readBox: 0, readBlob: 0, enclave: 0 };
+  const state = {
+    refreshedAt: 1 as number | null,
+    pool: pool(),
+    jobStatus: 2,
+    nowMs: 1_000_000,
+    box: { boxId: BOX, creator: "0xc", enclave: "0xe", client: null, blobId: "b" } as BoxState | null,
+    blob: SPEC_BYTES as Uint8Array | null,
+    enclaveOk: true,
+  };
+  const reads: ChainReads = {
+    refreshIndex: () =>
+      Promise.resolve<ArcIndexSnapshot>({
+        scannedTo: 20n,
+        refreshedAt: state.refreshedAt,
+        pools: new Map([["1", indexedPool]]),
+        entries: new Map([["7", entry]]),
+        jobs: new Map([["7", jobEvents]]),
+      }),
+    getPool: () => {
+      counts.getPool += 1;
+      return Promise.resolve(state.pool);
+    },
+    getJob: () => {
+      counts.getJob += 1;
+      return Promise.resolve(job(state.jobStatus));
+    },
+    getSubmittedBoxId: () => {
+      counts.boxId += 1;
+      return Promise.resolve(BOX);
+    },
+    readBox: () => {
+      counts.readBox += 1;
+      return Promise.resolve(state.box);
+    },
+    getUsdcDecimals: () => Promise.resolve(6),
+    verifyEnclave: () => {
+      counts.enclave += 1;
+      return state.enclaveOk
+        ? Promise.resolve({
+            enclaveId: BOX,
+            enclaveConfigId: BOX,
+            configVersion: 1n,
+            publicKeyHex: "00",
+            enclaveSuiAddress: BOX,
+            enclaveEvmAddress: OWNER,
+            attestedTimestampMs: 1n,
+          })
+        : Promise.reject(new Error("pcr mismatch"));
+    },
+    readBlob: () => {
+      counts.readBlob += 1;
+      return Promise.resolve(state.blob);
+    },
+    now: () => state.nowMs,
+  };
+  return { views: new ChainViews(reads), counts, state };
+}
+
+const SPEC_BYTES = new TextEncoder().encode('{"version":"3"}');
+const SPEC_HASH = keccak256(SPEC_BYTES);
+const SPEC_URI = `walrus://${"A".repeat(43)}`;
+
+const submitted = { submitted: { txHash: TX, blockNumber: 12n, provider: HACKER } };
+
+void describe("ChainViews", () => {
+  void it("lists a pool with live funds and says whether it accepts submissions", async () => {
+    const { views, state } = setup();
+    const [summary] = await views.listPools();
+    assert.equal(summary?.poolId, "1");
+    assert.equal(summary.entries, 1);
+    assert.equal(summary.acceptsSubmissions, true);
+
+    state.refreshedAt = 2;
+    state.pool = pool({ feeFunds: 1n });
+    assert.equal((await views.listPools())[0]?.acceptsSubmissions, false, "fee money below one fee");
+
+    state.refreshedAt = 3;
+    state.pool = pool({ active: 1 });
+    assert.equal((await views.listPools())[0]?.acceptsSubmissions, false, "no free slot");
+
+    state.refreshedAt = 4;
+    state.pool = pool();
+    state.nowMs = 2_000_000;
+    assert.equal((await views.listPools())[0]?.acceptsSubmissions, false, "pool ended");
+  });
+
+  void it("reads a pool once per index refresh", async () => {
+    const { views, counts, state } = setup();
+    await views.listPools();
+    await views.getPool(1n);
+    assert.equal(counts.getPool, 1);
+    state.refreshedAt = 2;
+    await views.getPool(1n);
+    assert.equal(counts.getPool, 2);
+  });
+
+  void it("returns null for pools and jobs that are not ours", async () => {
+    const { views } = setup();
+    assert.equal(await views.getPool(9n), null);
+    assert.equal(await views.getJob(9n), null);
+  });
+
+  void it("stops reading a job once it reached a final status", async () => {
+    const { views, counts, state } = setup();
+    state.jobStatus = 3;
+    await views.getJob(7n);
+    state.refreshedAt = 2;
+    const detail = await views.getJob(7n);
+    assert.equal(detail?.status, "Completed");
+    assert.equal(counts.getJob, 1);
+  });
+
+  void it("shows no box before the PoC is submitted", async () => {
+    const { views, counts } = setup();
+    const detail = await views.getJob(7n);
+    assert.equal(detail?.box, null);
+    assert.equal(counts.boxId, 0);
+  });
+
+  void it("resolves the submitted box once and reads who can decrypt it on every visit", async () => {
+    const { views, counts, state } = setup(submitted);
+    assert.equal((await views.getJob(7n))?.box?.client, null);
+    state.box = { boxId: BOX, creator: "0xc", enclave: "0xe", client: "0x0wner", blobId: "b" };
+    assert.equal((await views.getJob(7n))?.box?.client, "0x0wner");
+    assert.equal(counts.boxId, 1);
+    assert.equal(counts.readBox, 2);
+  });
+
+  void it("shows the spec only when its bytes hash to the pool's specHash, and caches it", async () => {
+    const { views, counts } = setup();
+    const view = await views.getSpec(SPEC_URI, SPEC_HASH);
+    assert.equal(view.status, "verified");
+    assert.equal(view.text, '{"version":"3"}');
+    await views.getSpec(SPEC_URI, SPEC_HASH);
+    assert.equal(counts.readBlob, 1);
+
+    const other = await views.getSpec(SPEC_URI, `0x${"00".repeat(32)}`);
+    assert.deepEqual(other, { blobId: "A".repeat(43), status: "mismatch", text: null });
+  });
+
+  void it("tries an unreadable spec again on the next visit", async () => {
+    const { views, counts, state } = setup();
+    state.blob = null;
+    assert.equal((await views.getSpec(SPEC_URI, SPEC_HASH)).status, "unavailable");
+    state.blob = SPEC_BYTES;
+    assert.equal((await views.getSpec(SPEC_URI, SPEC_HASH)).status, "verified");
+    assert.equal(counts.readBlob, 2);
+  });
+
+  void it("never reads a spec whose URI is not a Walrus blob id", async () => {
+    const { views, counts } = setup();
+    assert.equal((await views.getSpec("https://example.com/spec.json", SPEC_HASH)).status, "invalid-uri");
+    assert.equal(counts.readBlob, 0);
+  });
+
+  void it("rechecks the enclave on Sui at most once a minute and reports a failed check", async () => {
+    const { views, counts, state } = setup();
+    assert.equal((await views.enclave()).status, "verified");
+    state.enclaveOk = false;
+    assert.equal((await views.enclave()).status, "verified", "cached inside the minute");
+    assert.equal(counts.enclave, 1);
+    state.nowMs += 60_000;
+    assert.equal((await views.enclave()).status, "unverified");
+  });
+});

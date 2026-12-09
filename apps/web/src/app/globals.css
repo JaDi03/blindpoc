@@ -177,3 +177,42 @@ button {
     animation: stepBlink 1.2s ease-in-out infinite;
   }
 }
+
+.noticeBox {
+  border: var(--border-strong);
+  border-color: var(--color-fail-fg);
+  background-color: var(--color-fail-bg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pageStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.pageHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.buttonLink {
+  display: inline-block;
+  border: var(--border-strong);
+  padding: var(--space-2) var(--space-4);
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+
+.buttonLink:hover {
+  background-color: var(--color-bg-surface);
+  color: var(--color-accent-solid);
+}

@@ -1,0 +1,124 @@
+import "server-only";
+import { ArcReadClient, loadEnvironmentConfig, verifyEnclaveIdentity, type ArcPublicClientLike } from "@blindpoc/core";
+import { SuiGrpcClient } from "@mysten/sui/grpc";
+import { normalizeSuiAddress } from "@mysten/sui/utils";
+import { createPublicClient, defineChain, erc20Abi, http, type Hex } from "viem";
+import { ArcIndex } from "./arc-index.ts";
+import { isRecord, moveBytes, normalizeMoveType, unwrapMoveOption, walrusBlobIdFromBytes } from "./move-json.ts";
+import { ChainViews, type BoxState } from "./views.ts";
+
+/** Shortest time between two Arc log scans, shared by every visitor of this server. */
+const INDEX_MIN_REFRESH_MS = 15_000;
+/** Largest spec the web reads; the same cap the runner enforces on a spec (`MAX_SPEC_BYTES`). */
+const SPEC_READ_LIMIT_BYTES = 256 * 1024;
+const BLOB_READ_TIMEOUT_MS = 15_000;
+
+/** Reads a whole response body, or null when it is larger than `limit`. */
+async function readCapped(res: Response, limit: number): Promise<Uint8Array | null> {
+  if (res.body === null) return null;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+export class ChainUnavailableError extends Error {}
+
+let views: ChainViews | null = null;
+
+function create(): ChainViews {
+  const env = loadEnvironmentConfig(process.env);
+  const startBlock = env.host.arcStartBlock;
+  if (startBlock === 0n) {
+    throw new ChainUnavailableError("ARC_START_BLOCK must be the block the BountyPool was deployed in");
+  }
+  const arcChain = defineChain({
+    id: env.arc.chainId,
+    name: "Arc",
+    nativeCurrency: { name: "USDC", symbol: "USDC", decimals: 18 },
+    rpcUrls: { default: { http: [env.arc.rpcUrl] } },
+  });
+  const arcPublic = createPublicClient({ chain: arcChain, transport: http(env.arc.rpcUrl) });
+  const arcRead = new ArcReadClient(arcPublic as unknown as ArcPublicClientLike, env.arc);
+  const index = new ArcIndex(
+    {
+      getBlockNumber: () => arcPublic.getBlockNumber(),
+      getLogs: ({ address, fromBlock, toBlock }) => arcPublic.getLogs({ address: [...address], fromBlock, toBlock }),
+    },
+    {
+      bountyPoolAddress: env.arc.bountyPoolAddress,
+      blindEvaluatorAddress: env.arc.blindEvaluatorAddress,
+      escrowAddress: env.arc.escrowAddress,
+      startBlock,
+      maxLogBlockRange: env.arc.maxLogBlockRange,
+      minRefreshMs: INDEX_MIN_REFRESH_MS,
+    },
+  );
+
+  const sui = new SuiGrpcClient({ network: env.sui.network, baseUrl: env.sui.grpcUrl });
+  const boxType = `${normalizeSuiAddress(env.sui.pocBoxPackageId)}::poc_box::PocBox`;
+
+  return new ChainViews({
+    refreshIndex: () => index.refresh(),
+    getPool: (poolId) => arcRead.getPool(poolId),
+    getJob: (jobId) => arcRead.getJob(jobId),
+    getSubmittedBoxId: (ev) => arcRead.getSubmittedBoxId(ev),
+    async readBox(boxId: Hex): Promise<BoxState | null> {
+      let object;
+      try {
+        ({ object } = await sui.getObject({ objectId: boxId, include: { json: true } }));
+      } catch {
+        return null;
+      }
+      const json = object.json;
+      if (!isRecord(json) || normalizeMoveType(object.type) !== boxType) return null;
+      if (typeof json.creator !== "string" || typeof json.enclave !== "string") return null;
+      const client = unwrapMoveOption(json.client);
+      const blobBytes = moveBytes(json.blob_id);
+      return {
+        boxId,
+        creator: json.creator,
+        enclave: json.enclave,
+        client: typeof client === "string" ? client : null,
+        blobId: blobBytes === null ? null : walrusBlobIdFromBytes(blobBytes),
+      };
+    },
+    async readBlob(blobId) {
+      try {
+        const res = await fetch(`${env.sui.walrusAggregatorUrl}/v1/blobs/${encodeURIComponent(blobId)}`, {
+          signal: AbortSignal.timeout(BLOB_READ_TIMEOUT_MS),
+          cache: "no-store",
+        });
+        if (!res.ok) return null;
+        return await readCapped(res, SPEC_READ_LIMIT_BYTES);
+      } catch {
+        return null;
+      }
+    },
+    getUsdcDecimals: () => arcPublic.readContract({ address: env.arc.usdcAddress, abi: erc20Abi, functionName: "decimals" }),
+    verifyEnclave: () => verifyEnclaveIdentity(sui, env.enclaveIdentity),
+    now: () => Date.now(),
+  });
+}
+
+/** The process-wide chain views, built on first use from the server's environment. */
+export function chainViews(): ChainViews {
+  views ??= create();
+  return views;
+}

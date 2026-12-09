@@ -1,0 +1,171 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { ChainError } from "../../../components/ChainError.tsx";
+import { HashValue } from "../../../components/HashValue.tsx";
+import { buildArcAddressUrl, buildArcTxUrl, buildWalrusBlobUrl } from "../../../config/network.ts";
+import { formatUnixTime, formatUsdc, shortAddress } from "../../../lib/format.ts";
+import { jobStateText } from "../../../lib/job-state.ts";
+import { cx } from "../../../lib/cx.ts";
+import { chainViews } from "../../../server/chain/instance.ts";
+import type { SpecView } from "../../../server/chain/views.ts";
+import styles from "./Pool.module.css";
+
+export const dynamic = "force-dynamic";
+
+interface PoolPageProps {
+  params: Promise<{ id: string }>;
+}
+
+export async function generateMetadata({ params }: PoolPageProps): Promise<Metadata> {
+  const { id } = await params;
+  return { title: `Pool #${id} · BlindPoC` };
+}
+
+const SPEC_STATUS: Record<SpecView["status"], string> = {
+  verified: "The rules on Walrus match the hash the pool committed to on Arc.",
+  mismatch: "The file on Walrus does not match the hash on Arc. Do not submit to this pool.",
+  unavailable: "Walrus could not be reached right now. Reload to check the rules again.",
+  "invalid-uri": "This pool does not point to a Walrus file, so its rules cannot be checked.",
+};
+
+const LONG_HEX = /^0x[0-9a-fA-F]{130,}$/;
+
+/** Indented JSON for reading, with bytecode shortened; the Walrus link has the full file. */
+function readableJson(text: string): string {
+  try {
+    return JSON.stringify(
+      JSON.parse(text),
+      (_key, value: unknown) =>
+        typeof value === "string" && LONG_HEX.test(value)
+          ? `${value.slice(0, 18)}... (${String((value.length - 2) / 2)} bytes)`
+          : value,
+      2,
+    );
+  } catch {
+    return text;
+  }
+}
+
+export default async function PoolPage({ params }: PoolPageProps) {
+  const { id } = await params;
+  if (!/^[1-9][0-9]{0,18}$/.test(id)) notFound();
+
+  let data;
+  try {
+    const views = chainViews();
+    const found = await views.getPool(BigInt(id));
+    data =
+      found === null
+        ? null
+        : {
+            ...found,
+            decimals: await views.usdcDecimals(),
+            spec: await views.getSpec(found.pool.specUri, found.pool.specHash),
+          };
+  } catch (err) {
+    return (
+      <div className="pageStack">
+        <h1>Pool #{id}</h1>
+        <ChainError error={err} />
+      </div>
+    );
+  }
+  if (data === null) notFound();
+  const { pool, jobs, decimals, spec } = data;
+  const canSubmit = pool.acceptsSubmissions && spec.status === "verified";
+  const slotsLeft = Math.max(pool.maxWinners - pool.winners - pool.active, 0);
+
+  return (
+    <div className="pageStack">
+      <div className="pageHead">
+        <h1>Pool #{pool.poolId}</h1>
+        {canSubmit ? (
+          <Link href={`/submit?pool=${pool.poolId}`} className={styles.primary}>
+            Submit an exploit
+          </Link>
+        ) : null}
+      </div>
+
+      <section aria-labelledby="terms" className={styles.section}>
+        <h2 id="terms">Terms</h2>
+        <dl className={styles.facts}>
+          <dt>Payout per winner</dt>
+          <dd className="tabular">{formatUsdc(pool.payout, decimals)}</dd>
+          <dt>Bond to submit</dt>
+          <dd className="tabular">{formatUsdc(pool.bond, decimals)}</dd>
+          <dt>Evaluation fee</dt>
+          <dd className="tabular">{formatUsdc(pool.evaluationFee, decimals)} per submission, paid by the owner</dd>
+          <dt>Prize funds left</dt>
+          <dd className="tabular">{formatUsdc(pool.funds, decimals)}</dd>
+          <dt>Fee funds left</dt>
+          <dd className="tabular">{formatUsdc(pool.feeFunds, decimals)}</dd>
+          <dt>Free slots</dt>
+          <dd className="tabular">
+            {slotsLeft} of {pool.maxWinners} ({pool.winners} paid, {pool.active} being evaluated)
+          </dd>
+          <dt>Ends</dt>
+          <dd>{formatUnixTime(pool.endTime)}</dd>
+          <dt>Owner</dt>
+          <dd>
+            <HashValue value={pool.owner} label="owner address" explorerUrl={buildArcAddressUrl(pool.owner)} />
+          </dd>
+          <dt>Created in</dt>
+          <dd>
+            <HashValue
+              value={pool.created.txHash}
+              label="pool creation transaction"
+              explorerUrl={buildArcTxUrl(pool.created.txHash)}
+            />
+          </dd>
+        </dl>
+      </section>
+
+      <section aria-labelledby="rules" className={styles.section}>
+        <h2 id="rules">Rules</h2>
+        <p className={cx("proseMeasure", spec.status !== "verified" && styles.warn)}>
+          {SPEC_STATUS[spec.status]}
+        </p>
+        <dl className={styles.facts}>
+          <dt>Rules hash on Arc</dt>
+          <dd>
+            <HashValue value={pool.specHash} label="rules hash" />
+          </dd>
+          {spec.blobId !== null ? (
+            <>
+              <dt>Rules file on Walrus</dt>
+              <dd>
+                <HashValue value={spec.blobId} label="rules file" explorerUrl={buildWalrusBlobUrl(spec.blobId)} />
+              </dd>
+            </>
+          ) : null}
+        </dl>
+        {spec.text !== null ? (
+          <details className={styles.details}>
+            <summary>Show the full rules</summary>
+            <pre className={styles.code}>{readableJson(spec.text)}</pre>
+          </details>
+        ) : null}
+      </section>
+
+      <section aria-labelledby="submissions" className={styles.section}>
+        <h2 id="submissions">Submissions</h2>
+        {jobs.length === 0 ? (
+          <p>No exploit has been submitted to this pool yet.</p>
+        ) : (
+          <ul className={styles.jobs}>
+            {jobs.map((job) => (
+              <li key={job.jobId} className={styles.job}>
+                <Link href={`/pools/${pool.poolId}/jobs/${job.jobId}`}>Job #{job.jobId}</Link>
+                <span>{jobStateText(job)}</span>
+                <span className={cx("mono", styles.muted)} title={job.whitehat}>
+                  by {shortAddress(job.whitehat)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

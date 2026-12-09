@@ -7,8 +7,8 @@ import styles from "./SiteHeader.module.css";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview" },
+  { href: "/pools", label: "Pools" },
   { href: "/submit", label: "Submit" },
-  { href: "/demo", label: "Demo Console" },
   { href: "/verify", label: "Public Verifier" },
 ] as const;
 

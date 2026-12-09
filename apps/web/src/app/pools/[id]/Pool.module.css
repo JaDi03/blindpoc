@@ -1,0 +1,90 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(9rem, auto) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  font-size: 0.9375rem;
+}
+
+.facts dt {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+@media (max-width: 30rem) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .facts dd {
+    margin-block-end: var(--space-3);
+  }
+}
+
+.warn {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.code {
+  margin-block: var(--space-3) 0;
+  padding: var(--space-3);
+  background-color: var(--color-bg-surface);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  overflow-x: auto;
+  max-block-size: 28rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.jobs {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.job {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  padding-block: var(--space-3);
+  border-block-end: var(--border-subtle);
+}
+
+.job a {
+  font-weight: 700;
+  min-inline-size: 5rem;
+}
+
+.muted {
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+
+.primary {
+  display: inline-block;
+  background-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+  padding: var(--space-2) var(--space-4);
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.primary:hover {
+  background-color: var(--color-accent-hover);
+  color: var(--color-accent-fg);
+}
