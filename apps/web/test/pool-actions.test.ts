@@ -99,11 +99,11 @@ void describe("releaseSummary", () => {
     assert.match(paid.join(" "), /fee of 0\.1 USDC becomes claimable by the evaluators/);
     assert.match(paid.at(-1) ?? "", /receive nothing/);
     assert.match(releaseSummary("rejected", ENTRY, JOB, 1, 6).join(" "), /bond of 0\.2 USDC is burned/);
-    assert.match(releaseSummary("expired-submitted", ENTRY, JOB, 0, 6).join(" "), /claimable by the whitehat.*back to the pool's fee funds/);
+    assert.match(releaseSummary("expired-submitted", ENTRY, JOB, 0, 6).join(" "), /claimable by the whitehat.*back to the bounty's fee funds/);
     assert.match(releaseSummary("expired-empty", ENTRY, JOB, 0, 6).join(" "), /is burned/);
   });
 
   void it("refunds the fee when no evaluator majority exists", () => {
-    assert.match(releaseSummary("rejected", ENTRY, JOB, 0, 6).join(" "), /back to the pool's fee funds/);
+    assert.match(releaseSummary("rejected", ENTRY, JOB, 0, 6).join(" "), /back to the bounty's fee funds/);
   });
 });

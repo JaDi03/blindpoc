@@ -104,7 +104,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
         if (found !== null) setPoolInput(found.id.toString());
       })
       .catch(() => {
-        if (!cancelled) setPoolError("Could not read the pools from Arc. Reload the page to try again.");
+        if (!cancelled) setPoolError("Could not read the bounties from Arc. Reload the page to try again.");
       })
       .finally(() => {
         if (!cancelled) setPoolLoading(false);
@@ -133,13 +133,13 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
       if (pool !== null) buildPoc(pool.specHash, steps);
       return { error: null, steps };
     } catch (err) {
-      return { error: err instanceof Error ? err.message : "The exploit is not valid.", steps: null };
+      return { error: err instanceof Error ? err.message : "The PoC is not valid.", steps: null };
     }
   }, [exploitText, pool]);
 
   async function changePool() {
     if (publicConfig === null || !/^[1-9][0-9]{0,18}$/.test(poolInput)) {
-      setPoolError("Enter a pool number, for example 1.");
+      setPoolError("Enter a bounty number, for example 1.");
       return;
     }
     setPoolError(null);
@@ -147,7 +147,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
     try {
       setPool(await readPool(wagmiConfig, publicConfig.arc, BigInt(poolInput), account));
     } catch {
-      setPoolError("Could not read that pool from Arc.");
+      setPoolError("Could not read that bounty from Arc.");
     } finally {
       setPoolLoading(false);
     }
@@ -206,9 +206,9 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
       : account === undefined
         ? "Connect your wallet to continue."
         : pool?.closedReason !== null
-          ? "Choose a pool that is open."
+          ? "Choose a bounty that is open."
           : exploitCheck.steps === null
-            ? "Paste or choose the exploit to continue."
+            ? "Paste or choose the PoC to continue."
             : null;
 
   if (configError !== null) {
@@ -228,10 +228,10 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
         <Intro />
         <section className={styles.panel} aria-labelledby="result-heading">
           <h2 id="result-heading" className={styles.heading}>
-            Exploit submitted to job #{result.jobId.toString()}
+            PoC submitted to job #{result.jobId.toString()}
           </h2>
           <p className={styles.muted}>
-            The evaluator decrypts it inside its enclave and runs it. The pool owner sees it only if it is paid.
+            The evaluator decrypts it inside its enclave and runs it. The bounty owner sees it only if it is paid.
           </p>
           <dl className={styles.facts}>
             <dt>Arc transaction</dt>
@@ -297,20 +297,20 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
 
       <section className={styles.panel} aria-labelledby="pool-heading" aria-busy={poolLoading}>
         <h2 id="pool-heading" className={styles.heading}>
-          Bounty pool
+          Bounty
         </h2>
         {poolLoading && pool === null ? (
-          <p className={styles.placeholder}>Reading pools from Arc…</p>
+          <p className={styles.placeholder}>Reading bounties from Arc…</p>
         ) : pool === null ? (
-          <p className={styles.muted}>There are no pools on Arc yet.</p>
+          <p className={styles.muted}>There are no bounties on Arc yet.</p>
         ) : (
           <dl className={styles.facts}>
-            <dt>Pool</dt>
+            <dt>Bounty</dt>
             <dd>#{pool.id.toString()}</dd>
             <dt>Payout</dt>
             <dd>{decimals === null ? "…" : formatUsdc(pool.payout, decimals)}</dd>
             <dt>Your bond</dt>
-            <dd>{decimals === null ? "…" : `${formatUsdc(pool.bond, decimals)}, returned if you are paid or the evaluator does not answer; lost if the exploit is rejected`}</dd>
+            <dd>{decimals === null ? "…" : `${formatUsdc(pool.bond, decimals)}, returned if you are paid or the evaluator does not answer; lost if the PoC is rejected`}</dd>
             <dt>Closes</dt>
             <dd>
               {new Date(Number(pool.endTime) * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}
@@ -324,7 +324,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
         )}
         <div className={styles.row}>
           <label htmlFor="pool-number" className={styles.label}>
-            Pool number
+            Bounty number
           </label>
           <input
             id="pool-number"
@@ -337,7 +337,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
             disabled={running || lockedSession}
           />
           <button type="button" className={styles.secondary} onClick={() => void changePool()} disabled={running || lockedSession}>
-            Show pool
+            Show bounty
           </button>
         </div>
         {poolError !== null && (
@@ -349,14 +349,14 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
 
       <section className={styles.panel} aria-labelledby="exploit-heading">
         <h2 id="exploit-heading" className={styles.heading}>
-          Exploit
+          PoC
         </h2>
         <p className={styles.muted}>
           Paste the steps as JSON, or choose a file. It is encrypted in this browser; nobody reads it before the evaluator
           runs it.
         </p>
         <textarea
-          aria-label="Exploit steps as JSON"
+          aria-label="PoC steps as JSON"
           className={styles.textarea}
           rows={10}
           spellCheck={false}
@@ -397,8 +397,8 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
             : runError !== null && session.current !== null
               ? "Try again"
               : pool !== null && decimals !== null
-                ? `Submit exploit and lock ${formatUsdc(pool.bond, decimals)}`
-                : "Submit exploit"}
+                ? `Submit PoC and lock ${formatUsdc(pool.bond, decimals)}`
+                : "Submit PoC"}
         </button>
         {running && <p className={styles.muted}>Keep this tab open until every step is done.</p>}
         {missing !== null && <p className={styles.muted}>{missing}</p>}
@@ -424,10 +424,10 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
 function Intro() {
   return (
     <header className={styles.intro}>
-      <h1 className={styles.title}>Submit an exploit</h1>
+      <h1 className={styles.title}>Submit a PoC</h1>
       <p className={styles.muted}>
-        Your exploit is encrypted for the evaluator&apos;s enclave before it leaves this browser. If it breaks the target, the
-        pool pays you on Arc; the owner reads it only after paying.
+        Your PoC is encrypted for the evaluator&apos;s enclave before it leaves this browser. If it breaks the target, the
+        bounty pays you on Arc; the owner reads it only after paying.
       </p>
     </header>
   );

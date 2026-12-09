@@ -195,7 +195,7 @@ function Form({ arc, decimals }: NewPoolProps) {
     const taken = [...contracts.map((c) => c.name), ...accounts.map((a) => a.name)];
     for (const file of Array.from(files)) {
       if (contracts.length + added.length >= MAX_CONTRACTS) {
-        setFileError(`A pool can deploy at most ${String(MAX_CONTRACTS)} contracts.`);
+        setFileError(`A bounty can deploy at most ${String(MAX_CONTRACTS)} contracts.`);
         break;
       }
       try {
@@ -284,7 +284,7 @@ function Form({ arc, decimals }: NewPoolProps) {
       if (approve !== null) {
         await sendArcTx(
           () => writeContract(wagmiConfig, { address: arc.usdcAddress, abi: erc20Abi, functionName: "approve", args: [arc.bountyPoolAddress, approve] }),
-          "The approval failed on Arc. No pool was created.",
+          "The approval failed on Arc. No bounty was created.",
         );
       }
 
@@ -299,11 +299,11 @@ function Form({ arc, decimals }: NewPoolProps) {
             functionName: "createPool",
             args: [rules.specHash, rules.specUri, t.payout, t.maxWinners, block.timestamp + t.openFor, t.jobDuration, t.bond, t.evaluationFee, t.feeBudget],
           }),
-        "Arc refused to create the pool. No USDC left your wallet.",
+        "Arc refused to create the bounty. No USDC left your wallet.",
       );
       const poolId = createdPoolId(receipt.logs, arc.bountyPoolAddress, BOUNTY_POOL_ABI);
       if (poolId === null) {
-        throw new ActionError(`The transaction ${receipt.transactionHash} went through but created no pool. Check it on the explorer.`);
+        throw new ActionError(`The transaction ${receipt.transactionHash} went through but created no bounty. Check it on the explorer.`);
       }
       setBusy("done");
       router.push(`/pools/${poolId.toString()}`);
@@ -342,9 +342,9 @@ function Form({ arc, decimals }: NewPoolProps) {
   const busyText: Record<string, string> = {
     key: "Sign the BlindPoC owner key message twice in your wallet. It moves no funds.",
     publish: "Checking the rules with a dry run and storing them on Walrus…",
-    approve: "Approve exactly the pool total in your wallet.",
-    create: "Confirm the pool in your wallet…",
-    done: "Pool created. Opening it…",
+    approve: "Approve exactly the bounty total in your wallet.",
+    create: "Confirm the bounty in your wallet…",
+    done: "Bounty created. Opening it…",
   };
 
   return (
@@ -641,9 +641,9 @@ function Form({ arc, decimals }: NewPoolProps) {
       </section>
 
       <section aria-labelledby="s-exploit" className={styles.section}>
-        <h2 id="s-exploit">4. What counts as an exploit</h2>
+        <h2 id="s-exploit">4. What counts as a PoC</h2>
         <p className="proseMeasure">
-          An exploit is paid when the contracts in scope lose an asset and the attacker gains it, without losing any
+          A PoC is paid when the contracts in scope lose an asset and the attacker gains it, without losing any
           listed asset. Native balance and the tokens found in your contracts are already marked.
         </p>
         {contracts.length === 0 ? (
@@ -700,28 +700,28 @@ function Form({ arc, decimals }: NewPoolProps) {
       <section aria-labelledby="s-terms" className={styles.section}>
         <h2 id="s-terms">5. Payment</h2>
         <div className={styles.grid}>
-          {termsField("payout", "Payout per winner (USDC)", "What each valid exploit is paid.", "decimal")}
-          {termsField("winners", "Winners", "How many exploits can be paid, up to 100.", "numeric")}
+          {termsField("payout", "Payout per winner (USDC)", "What each valid PoC is paid.", "decimal")}
+          {termsField("winners", "Winners", "How many PoCs can be paid, up to 100.", "numeric")}
           {termsField("days", "Open for (days)", `Whole days, up to ${String(MAX_POOL_DAYS - 1)}.`, "numeric")}
           {termsField("jobHours", "Time to evaluate (hours)", `Each submission's deadline, up to ${String(MAX_JOB_HOURS)}.`, "numeric")}
           {termsField("evaluationFee", "Evaluation fee (USDC)", "Paid by you to the evaluators per submission. 0 for none.", "decimal")}
-          {termsField("bond", "Bond to submit (USDC)", "Paid by whitehats. Lost if the exploit fails or never arrives.", "decimal")}
+          {termsField("bond", "Bond to submit (USDC)", "Paid by whitehats. Lost if the PoC fails or never arrives.", "decimal")}
         </div>
       </section>
 
       <section aria-labelledby="s-create" className={styles.section}>
-        <h2 id="s-create">6. Create the pool</h2>
+        <h2 id="s-create">6. Create the bounty</h2>
         {terms.ok ? (
           <div className={styles.summary}>
             <p>
               Your wallet sends <strong className="tabular">{formatUsdc(terms.terms.total, decimals)}</strong> to the
               pool: {formatUsdc(terms.terms.payout * terms.terms.maxWinners, decimals)} for payouts
               {terms.terms.feeBudget > 0n ? ` and ${formatUsdc(terms.terms.feeBudget, decimals)} for evaluation fees` : ""}.
-              Whatever is left after the pool ends comes back to you.
+              Whatever is left after the bounty ends comes back to you.
             </p>
             <p className={styles.muted}>
               You sign the owner key message twice (it moves no funds), then approve exactly this amount and create the
-              pool. The rules are published on Walrus first, at no cost to you.
+              bounty. The rules are published on Walrus first, at no cost to you.
             </p>
           </div>
         ) : (
@@ -742,7 +742,7 @@ function Form({ arc, decimals }: NewPoolProps) {
           </p>
         ) : null}
         {account === undefined ? (
-          <ConnectWallet purpose="create a pool" />
+          <ConnectWallet purpose="create a bounty" />
         ) : (
           <button
             type="button"
@@ -752,7 +752,7 @@ function Form({ arc, decimals }: NewPoolProps) {
               if (draftResult.draft !== null) void create(draftResult.draft);
             }}
           >
-            {terms.ok ? `Create pool for ${formatUsdc(terms.terms.total, decimals)}` : "Create pool"}
+            {terms.ok ? `Create bounty for ${formatUsdc(terms.terms.total, decimals)}` : "Create bounty"}
           </button>
         )}
       </section>

@@ -1,4 +1,4 @@
-/** True when the connected wallet owns the pool; false with no wallet, since the page cannot know who is reading. */
+/** True when the connected wallet owns the bounty; false with no wallet, since the page cannot know who is reading. */
 export function isPoolOwner(owner: string, account: string | undefined): boolean {
   return owner.toLowerCase() === account?.toLowerCase();
 }

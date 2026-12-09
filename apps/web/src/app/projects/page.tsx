@@ -23,18 +23,18 @@ export default async function ProjectsPage() {
       <div className="pageHead">
         <h1>For projects</h1>
         <Link href="/pools/new" className="buttonLink">
-          Create a pool
+          Create a bounty
         </Link>
       </div>
       <ol className={styles.steps}>
         <li>Upload your compiled contracts and describe the setup. The rules are published on Walrus.</li>
         <li>Lock the USDC for every payout and the evaluation fees on Arc.</li>
-        <li>Each paid exploit opens for you on its job page. What is left comes back to you when the pool ends.</li>
+        <li>Each paid PoC opens for you on its job page. What is left comes back to you when the bounty ends.</li>
       </ol>
 
       <section aria-labelledby="mine-title" className={styles.section}>
-        <h2 id="mine-title">Your pools</h2>
-        <p className={styles.muted}>Open a pool to add fee funds, withdraw after the end, or settle finished jobs.</p>
+        <h2 id="mine-title">Your bounties</h2>
+        <p className={styles.muted}>Open a bounty to add fee funds, withdraw after the end, or settle finished jobs.</p>
         {pools}
       </section>
     </div>

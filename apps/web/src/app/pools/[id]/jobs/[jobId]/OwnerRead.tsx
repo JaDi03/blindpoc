@@ -79,7 +79,7 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
       const address = ownerKey.toSuiAddress();
       if (!canAskForKey(address, boxClient)) {
         throw new OwnerReadError(
-          "This wallet is not the one that created the pool. Connect the Arc account that created it.",
+          "This wallet is not the one that created the bounty. Connect the Arc account that created it.",
         );
       }
 
@@ -133,9 +133,9 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
 
   return (
     <div className={styles.stack}>
-      <ConnectWallet purpose="read the paid exploit" />
+      <ConnectWallet purpose="read the paid PoC" />
       {connection.address === undefined ? (
-        <p className={styles.muted}>Connect the Arc wallet that created the pool to read the paid exploit.</p>
+        <p className={styles.muted}>Connect the Arc wallet that created the bounty to read the paid PoC.</p>
       ) : state.kind === "read" ? (
         <>
           <p className={styles.done}>Decrypted in your browser. It matches what the whitehat committed to on Arc.</p>
@@ -144,7 +144,7 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
       ) : (
         <>
           <p className="proseMeasure">
-            Decryption happens in this browser. The exploit is never sent to BlindPoC&apos;s server.
+            Decryption happens in this browser. The PoC is never sent to BlindPoC&apos;s server.
           </p>
           <button
             type="button"
@@ -152,7 +152,7 @@ function Reader({ boxId, boxClient, blobId, deliverable, settings }: OwnerReadPr
             disabled={state.kind === "working"}
             onClick={() => void read()}
           >
-            {state.kind === "working" ? "Reading…" : "Read the exploit"}
+            {state.kind === "working" ? "Reading…" : "Read the PoC"}
           </button>
           {state.kind === "working" ? (
             <p className={styles.muted} role="status">
@@ -180,8 +180,8 @@ function readable(text: string): string {
 
 function describe(err: unknown): string {
   if (err instanceof OwnerReadError || err instanceof OwnerKeyError) return err.message;
-  if (err instanceof NoAccessError) return "Sui does not allow this address to read the exploit.";
+  if (err instanceof NoAccessError) return "Sui does not allow this address to read the PoC.";
   const message = err instanceof Error ? err.message : "";
   if (/reject|denied|cancel/i.test(message)) return "You declined the signature. Nothing was read.";
-  return "The exploit could not be read. Try again in a moment.";
+  return "The PoC could not be read. Try again in a moment.";
 }

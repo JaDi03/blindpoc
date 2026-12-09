@@ -15,7 +15,7 @@ export default async function HomePage() {
       <PoolList
         pools={all.filter((p) => p.acceptsSubmissions)}
         decimals={decimals}
-        empty="No pool is taking submissions right now."
+        empty="No bounty is taking submissions right now."
       />
     );
   } catch (err) {
@@ -27,9 +27,9 @@ export default async function HomePage() {
       <section className={styles.intro} aria-labelledby="home-title">
         <h1 id="home-title">BlindPoC</h1>
         <p className={styles.lead}>
-          Bug bounties where nobody sees the exploit before it is paid. Whitehats encrypt their proof of concept, an
-          attested enclave runs it against the pool&apos;s contracts, and Arc pays out on the enclave&apos;s signed
-          verdict. Only then does the pool owner get the key.
+          Bug bounties where nobody sees the proof of concept (PoC) before it is paid. Whitehats encrypt their PoC, an
+          attested enclave runs it against the bounty&apos;s contracts, and Arc pays out on the enclave&apos;s signed
+          verdict. Only then does the bounty owner get the key.
         </p>
       </section>
 
@@ -37,8 +37,8 @@ export default async function HomePage() {
         <div className={styles.caseBox}>
           <h2>For projects</h2>
           <p>
-            Lock USDC for each valid exploit against your contracts. You read an exploit only after it is paid, and you
-            get back what is left when the pool ends.
+            Lock USDC for each valid PoC against your contracts. You read a PoC only after it is paid, and you
+            get back what is left when the bounty ends.
           </p>
           <div className={styles.actions}>
             <Link href="/projects" className={styles.primaryLink}>
@@ -49,7 +49,7 @@ export default async function HomePage() {
         <div className={styles.caseBox}>
           <h2>For researchers</h2>
           <p>
-            Send an encrypted exploit to an open pool. If it breaks the contracts, Arc pays you without the project
+            Send an encrypted PoC to an open bounty. If it breaks the contracts, Arc pays you without the project
             seeing it first.
           </p>
           <div className={styles.actions}>
@@ -62,8 +62,8 @@ export default async function HomePage() {
 
       <section className={styles.section} aria-labelledby="open-title">
         <div className="pageHead">
-          <h2 id="open-title">Open pools</h2>
-          <Link href="/pools">All pools</Link>
+          <h2 id="open-title">Open bounties</h2>
+          <Link href="/pools">All bounties</Link>
         </div>
         {pools}
       </section>

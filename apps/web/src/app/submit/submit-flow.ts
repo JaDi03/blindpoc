@@ -53,10 +53,10 @@ export type StageId = "box" | "encrypt" | "arc" | "store" | "seal";
 export type StageState = "pending" | "active" | "done" | "error";
 
 export const STAGES: readonly { readonly id: StageId; readonly label: string }[] = [
-  { id: "box", label: "Create a private box for your exploit on Sui" },
-  { id: "encrypt", label: "Encrypt the exploit in this browser" },
+  { id: "box", label: "Create a private box for your PoC on Sui" },
+  { id: "encrypt", label: "Encrypt the PoC in this browser" },
   { id: "arc", label: "Lock the bond and submit on Arc" },
-  { id: "store", label: "Store the encrypted exploit on Walrus" },
+  { id: "store", label: "Store the encrypted PoC on Walrus" },
   { id: "seal", label: "Bind the stored file to your job" },
 ];
 
@@ -109,11 +109,11 @@ export function parseStepsJson(text: string): PocStep[] {
   try {
     input = JSON.parse(text);
   } catch {
-    throw new SubmitFlowError("The exploit is not valid JSON.", false);
+    throw new SubmitFlowError("The PoC is not valid JSON.", false);
   }
   const steps = (input as { steps?: unknown } | null)?.steps;
   if (!Array.isArray(steps) || steps.length === 0) {
-    throw new SubmitFlowError('The exploit needs a "steps" list with at least one step.', false);
+    throw new SubmitFlowError('The PoC needs a "steps" list with at least one step.', false);
   }
   return steps.map((raw: unknown, i) => {
     const step = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
@@ -162,12 +162,12 @@ export async function readPool(
   const [owner, specHash, payout, bond, fee, funds, feeFunds, endTime, , maxWinners, winners, active] = raw;
   // the same checks BountyPool.open makes, so nothing is spent on an entry Arc would refuse
   let closedReason: string | null = null;
-  if (owner === "0x0000000000000000000000000000000000000000") closedReason = "This pool does not exist.";
-  else if (BigInt(Math.floor(Date.now() / 1000)) >= endTime) closedReason = "This pool has closed.";
+  if (owner === "0x0000000000000000000000000000000000000000") closedReason = "This bounty does not exist.";
+  else if (BigInt(Math.floor(Date.now() / 1000)) >= endTime) closedReason = "This bounty has closed.";
   else if (account?.toLowerCase() === owner.toLowerCase())
-    closedReason = "The pool owner cannot submit to their own pool.";
-  else if (winners + active >= maxWinners || funds < payout) closedReason = "This pool has no free slot right now.";
-  else if (feeFunds < fee) closedReason = "This pool cannot pay the evaluation fee right now.";
+    closedReason = "The bounty owner cannot submit to their own bounty.";
+  else if (winners + active >= maxWinners || funds < payout) closedReason = "This bounty has no free slot right now.";
+  else if (feeFunds < fee) closedReason = "This bounty cannot pay the evaluation fee right now.";
   return { id, owner, specHash: specHash.toLowerCase() as Hex, payout, bond, endTime, closedReason };
 }
 
@@ -409,7 +409,7 @@ function toFlowError(err: unknown): SubmitFlowError {
     return new SubmitFlowError("You declined the request in your wallet. Nothing more was sent.", true);
   }
   if (name === "PocValidationError" && err instanceof Error) {
-    return new SubmitFlowError(`The exploit is not valid: ${err.message}.`, false);
+    return new SubmitFlowError(`The PoC is not valid: ${err.message}.`, false);
   }
   return new SubmitFlowError("Something failed on the way. Try again.", true);
 }

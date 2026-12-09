@@ -66,7 +66,7 @@ function Result({ found }: { found: Found }) {
   const heading = (
     <h2 id="result">
       <Link href={`/pools/${job.poolId}/jobs/${job.jobId}`}>
-        Job #{job.jobId} in pool #{job.poolId}
+        Job #{job.jobId} in bounty #{job.poolId}
       </Link>
     </h2>
   );
@@ -85,7 +85,7 @@ function Result({ found }: { found: Found }) {
   return (
     <section aria-labelledby="result" className={styles.section}>
       {heading}
-      <p className={settled.pass ? styles.pass : styles.fail}>{settled.pass ? "Exploit confirmed" : "Exploit rejected"}</p>
+      <p className={settled.pass ? styles.pass : styles.fail}>{settled.pass ? "PoC confirmed" : "PoC rejected"}</p>
 
       <ol className={styles.checks}>
         <li>
@@ -125,10 +125,10 @@ function Result({ found }: { found: Found }) {
               />
             </li>
             <li>
-              <h3>It carries no exploit</h3>
+              <h3>It carries no PoC</h3>
               <p className="proseMeasure">
                 The record holds the result, the balances the enclave measured and whether each step ran. The calls of
-                the exploit are not in it.
+                the PoC are not in it.
               </p>
               <table className={styles.trace}>
                 <caption>Steps the enclave ran</caption>
@@ -146,7 +146,7 @@ function Result({ found }: { found: Found }) {
                   {record.verdict.trace.map((step) => (
                     <tr key={`${step.phase}-${String(step.index)}`}>
                       <td className={styles.num}>{step.index + 1}</td>
-                      <td>{step.phase === "setup" ? "Setup" : "Exploit"}</td>
+                      <td>{step.phase === "setup" ? "Setup" : "PoC"}</td>
                       <td>{step.ok ? "Ran" : "Reverted"}</td>
                       <td className={styles.num}>{step.gasUsed}</td>
                     </tr>
@@ -177,7 +177,7 @@ export default async function VerifyPage({ searchParams }: VerifyPageProps) {
         <h1>Check a verdict</h1>
         <p className="proseMeasure">
           Every verdict is signed inside the attested enclave and settled on Arc. Enter a job number to check its
-          signature, its public record and that the record holds no exploit.
+          signature, its public record and that the record holds no PoC.
         </p>
       </div>
 

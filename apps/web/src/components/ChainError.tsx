@@ -8,7 +8,7 @@ export function ChainError({ error }: { error: unknown }) {
       <h2>{notConfigured ? "Chain data is not set up on this server" : "Arc or Sui could not be reached"}</h2>
       <p className="proseMeasure">
         {notConfigured
-          ? "The server's chain settings are incomplete, so it cannot read pools or verdicts yet."
+          ? "The server's chain settings are incomplete, so it cannot read bounties or verdicts yet."
           : "Nothing shown here is out of date: the page shows no data instead. Reload in a moment."}
       </p>
     </section>

@@ -6,7 +6,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "BlindPoC: Verifiable Bug Bounty Escrow",
   description:
-    "Encrypted exploit evaluation on Arc Testnet and Walrus/Seal with deterministic EIP-712 verdicts.",
+    "Encrypted PoC evaluation on Arc Testnet and Walrus/Seal with deterministic EIP-712 verdicts.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

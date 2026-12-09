@@ -91,7 +91,7 @@ export function releaseOutcome(entry: LiveEntry, job: LiveJob, now: bigint): Rel
 function feeLine(fee: string, majorityVoters: number): string {
   return majorityVoters > 0
     ? `The evaluation fee of ${fee} becomes claimable by the evaluators.`
-    : `The evaluation fee of ${fee} goes back to the pool's fee funds.`;
+    : `The evaluation fee of ${fee} goes back to the bounty's fee funds.`;
 }
 
 /** What `release` moves, in the person's words; the caller pays only gas. */
@@ -112,18 +112,18 @@ export function releaseSummary(
       if (entry.fee > 0n) lines.push(feeLine(fee, majorityVoters));
       break;
     case "rejected":
-      lines.push(`The payout of ${payout} goes back to the pool. The bond of ${bond} is burned.`);
+      lines.push(`The payout of ${payout} goes back to the bounty. The bond of ${bond} is burned.`);
       if (entry.fee > 0n) lines.push(feeLine(fee, majorityVoters));
       break;
     case "expired-submitted":
-      lines.push(`No verdict arrived in time. The payout of ${payout} goes back to the pool.`);
+      lines.push(`No verdict arrived in time. The payout of ${payout} goes back to the bounty.`);
       lines.push(`The bond of ${bond} becomes claimable by the whitehat.`);
-      if (entry.fee > 0n) lines.push(`The evaluation fee of ${fee} goes back to the pool's fee funds.`);
+      if (entry.fee > 0n) lines.push(`The evaluation fee of ${fee} goes back to the bounty's fee funds.`);
       break;
     case "expired-empty":
-      lines.push(`No exploit was sent in time. The payout of ${payout} goes back to the pool.`);
+      lines.push(`No PoC was sent in time. The payout of ${payout} goes back to the bounty.`);
       lines.push(`The bond of ${bond} is burned.`);
-      if (entry.fee > 0n) lines.push(`The evaluation fee of ${fee} goes back to the pool's fee funds.`);
+      if (entry.fee > 0n) lines.push(`The evaluation fee of ${fee} goes back to the bounty's fee funds.`);
       break;
   }
   lines.push("You pay only the network fee and receive nothing.");

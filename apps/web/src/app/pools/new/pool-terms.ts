@@ -6,7 +6,7 @@ export const MAX_WINNERS = 100;
 export const MIN_JOB_HOURS = 1;
 export const MAX_JOB_HOURS = 720;
 /**
- * The rules file is stored on Walrus for 53 one-day epochs; the pool and its last job must end
+ * The rules file is stored on Walrus for 53 one-day epochs; the bounty and its last job must end
  * two epochs before that, counting the epoch already running.
  */
 export const MAX_POOL_DAYS = 50;
@@ -26,7 +26,7 @@ export interface TermsInput {
 export interface PoolTerms {
   readonly payout: bigint;
   readonly maxWinners: bigint;
-  /** Seconds the pool stays open, added to the Arc block time when the pool is created. */
+  /** Seconds the bounty stays open, added to the Arc block time when the bounty is created. */
   readonly openFor: bigint;
   readonly jobDuration: bigint;
   readonly bond: bigint;
@@ -57,7 +57,7 @@ function whole(text: string): bigint | null {
   return /^[1-9][0-9]{0,5}$/.test(value) ? BigInt(value) : null;
 }
 
-/** Checks the pool terms against the contract's limits and the owner's balance, when known. */
+/** Checks the bounty terms against the contract's limits and the owner's balance, when known. */
 export function checkTerms(input: TermsInput, decimals: number, balance: bigint | null): TermsCheck {
   const fail = (field: TermsField, reason: string): TermsCheck => ({ ok: false, field, reason });
 
@@ -78,7 +78,7 @@ export function checkTerms(input: TermsInput, decimals: number, balance: bigint 
   const openFor = days * DAY;
   const jobDuration = hours * HOUR;
   if (openFor + jobDuration > BigInt(MAX_POOL_DAYS) * DAY) {
-    return fail("jobHours", `The pool days plus the evaluation time must fit in ${String(MAX_POOL_DAYS)} days.`);
+    return fail("jobHours", `The bounty days plus the evaluation time must fit in ${String(MAX_POOL_DAYS)} days.`);
   }
   const evaluationFee = usdc(input.evaluationFee, decimals, true);
   if (typeof evaluationFee === "string") return fail("evaluationFee", evaluationFee);
@@ -91,7 +91,7 @@ export function checkTerms(input: TermsInput, decimals: number, balance: bigint 
   const feeBudget = evaluationFee * maxWinners;
   const total = payout * maxWinners + feeBudget;
   if (balance !== null && total > balance) {
-    return fail("total", `The pool needs ${formatUsdc(total, decimals)} and your wallet holds ${formatUsdc(balance, decimals)}.`);
+    return fail("total", `The bounty needs ${formatUsdc(total, decimals)} and your wallet holds ${formatUsdc(balance, decimals)}.`);
   }
   return { ok: true, terms: { payout, maxWinners, openFor, jobDuration, bond, evaluationFee, feeBudget, total } };
 }
@@ -102,7 +102,7 @@ interface ReceiptLog {
   readonly data: Hex;
 }
 
-/** The id of the pool a `createPool` receipt created, from the BountyPool's own `PoolCreated` log. */
+/** The id of the bounty a `createPool` receipt created, from the BountyPool's own `PoolCreated` log. */
 export function createdPoolId(logs: readonly ReceiptLog[], bountyPool: string, abi: Abi): bigint | null {
   for (const log of logs) {
     if (log.address.toLowerCase() !== bountyPool.toLowerCase()) continue;

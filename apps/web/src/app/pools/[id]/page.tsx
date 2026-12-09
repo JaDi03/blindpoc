@@ -21,14 +21,14 @@ interface PoolPageProps {
 
 export async function generateMetadata({ params }: PoolPageProps): Promise<Metadata> {
   const { id } = await params;
-  return { title: `Pool #${id} · BlindPoC` };
+  return { title: `Bounty #${id} · BlindPoC` };
 }
 
 const SPEC_STATUS: Record<SpecView["status"], string> = {
-  verified: "The rules on Walrus match the hash the pool committed to on Arc.",
-  mismatch: "The file on Walrus does not match the hash on Arc. Do not submit to this pool.",
+  verified: "The rules on Walrus match the hash the bounty committed to on Arc.",
+  mismatch: "The file on Walrus does not match the hash on Arc. Do not submit to this bounty.",
   unavailable: "Walrus could not be reached right now. Reload to check the rules again.",
-  "invalid-uri": "This pool does not point to a Walrus file, so its rules cannot be checked.",
+  "invalid-uri": "This bounty does not point to a Walrus file, so its rules cannot be checked.",
 };
 
 const LONG_HEX = /^0x[0-9a-fA-F]{130,}$/;
@@ -68,7 +68,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
   } catch (err) {
     return (
       <div className="pageStack">
-        <h1>Pool #{id}</h1>
+        <h1>Bounty #{id}</h1>
         <ChainError error={err} />
       </div>
     );
@@ -81,7 +81,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
   return (
     <div className="pageStack">
       <div className="pageHead">
-        <h1>Pool #{pool.poolId}</h1>
+        <h1>Bounty #{pool.poolId}</h1>
         {canSubmit ? <SubmitLink poolId={pool.poolId} owner={pool.owner} className={styles.primary} /> : null}
       </div>
 
@@ -112,7 +112,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
           <dd>
             <HashValue
               value={pool.created.txHash}
-              label="pool creation transaction"
+              label="bounty creation transaction"
               explorerUrl={buildArcTxUrl(pool.created.txHash)}
             />
           </dd>
@@ -159,7 +159,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
       <section aria-labelledby="submissions" className={styles.section}>
         <h2 id="submissions">Submissions</h2>
         {jobs.length === 0 ? (
-          <p>No exploit has been submitted to this pool yet.</p>
+          <p>No PoC has been submitted to this bounty yet.</p>
         ) : (
           <ul className={styles.jobs}>
             {jobs.map((job) => (

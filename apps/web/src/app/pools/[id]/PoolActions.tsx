@@ -33,7 +33,7 @@ interface PoolActionsProps {
   readonly poolId: string;
   readonly arc: PublicArcAddresses;
   readonly decimals: number;
-  /** Jobs of this pool the server has not seen released; each is checked live before it is offered. */
+  /** Jobs of this bounty the server has not seen released; each is checked live before it is offered. */
   readonly candidateJobIds: readonly string[];
 }
 
@@ -175,7 +175,7 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
             functionName: "topUpFees",
             args: [BigInt(poolId), amount],
           }),
-        "Arc refused the top-up. The pool may have ended. Nothing was added.",
+        "Arc refused the top-up. The bounty may have ended. Nothing was added.",
       );
       return { text: `Added ${formatUsdc(amount, decimals)} to the fee funds.`, txHash };
     });
@@ -202,10 +202,10 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
   }
 
   if (loadFailed && live === null) {
-    return <p className="proseMeasure">The live pool state could not be read from Arc. Reload the page to try again.</p>;
+    return <p className="proseMeasure">The live bounty state could not be read from Arc. Reload the page to try again.</p>;
   }
   if (live === null) {
-    return <p className={cx("proseMeasure", styles.muted)} aria-busy="true">Reading the live pool state from Arc…</p>;
+    return <p className={cx("proseMeasure", styles.muted)} aria-busy="true">Reading the live bounty state from Arc…</p>;
   }
 
   const { pool, now, settleable, balance } = live;
@@ -234,17 +234,17 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
         <div className={styles.block}>
           <h3>Add fee funds</h3>
           <p className="proseMeasure">
-            Each submission reserves {formatUsdc(pool.evaluationFee, decimals)} for the evaluators. The pool holds{" "}
+            Each submission reserves {formatUsdc(pool.evaluationFee, decimals)} for the evaluators. The bounty holds{" "}
             {formatUsdc(pool.feeFunds, decimals)}, enough for {evaluationsCovered(pool, 0n).toString()} more.
           </p>
           {review?.kind === "topup" ? (
             <div className={styles.confirm}>
               <p>
-                Add {formatUsdc(review.amount, decimals)} from your wallet to the fee funds of pool #{poolId}. It will
+                Add {formatUsdc(review.amount, decimals)} from your wallet to the fee funds of bounty #{poolId}. It will
                 cover {evaluationsCovered(pool, review.amount).toString()} evaluations in total.
               </p>
               <p className={styles.muted}>
-                You may sign twice: first to let the pool take exactly this amount, then to add it.
+                You may sign twice: first to let the bounty take exactly this amount, then to add it.
               </p>
               <div className={styles.row}>
                 <button type="button" className={styles.primary} disabled={locked} onClick={() => void topUp(review.amount)}>
@@ -313,7 +313,7 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
           ) : (
             <>
               <p className="proseMeasure">
-                The pool has ended. {formatUsdc(withdrawable, decimals)} is still in it and goes back to you.
+                The bounty has ended. {formatUsdc(withdrawable, decimals)} is still in it and goes back to you.
               </p>
               <button type="button" className={styles.primary} disabled={locked} onClick={() => { setReview({ kind: "withdraw" }); }}>
                 Review withdrawal
@@ -378,11 +378,11 @@ function Actions({ poolId, arc, decimals, candidateJobIds }: PoolActionsProps) {
           {account === undefined
             ? "Nothing needs settling. The owner can connect their wallet here to add fee funds or withdraw after the end."
             : owner.isOwner
-              ? "Nothing to do right now. You can withdraw what is left once the pool ends."
+              ? "Nothing to do right now. You can withdraw what is left once the bounty ends."
               : "Nothing needs settling right now."}
         </p>
       ) : null}
-      <ConnectWallet purpose="manage pools or settle jobs" />
+      <ConnectWallet purpose="manage bounties or settle jobs" />
     </div>
   );
 }

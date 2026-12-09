@@ -4,7 +4,7 @@ import { ChainError } from "../../components/ChainError.tsx";
 import { PoolList } from "../../components/PoolList.tsx";
 import { chainViews } from "../../server/chain/instance.ts";
 
-export const metadata: Metadata = { title: "Bounty pools · BlindPoC" };
+export const metadata: Metadata = { title: "Bounties · BlindPoC" };
 export const dynamic = "force-dynamic";
 
 export default async function PoolsPage() {
@@ -18,7 +18,7 @@ export default async function PoolsPage() {
         decimals={decimals}
         empty={
           <>
-            No bounty pool exists yet. <Link href="/pools/new">Create a pool</Link>.
+            No bounty exists yet. <Link href="/pools/new">Create a bounty</Link>.
           </>
         }
       />
@@ -29,9 +29,9 @@ export default async function PoolsPage() {
   return (
     <div className="pageStack">
       <div className="pageHead">
-        <h1>Bounty pools</h1>
+        <h1>Bounties</h1>
         <Link href="/pools/new" className="buttonLink">
-          Create a pool
+          Create a bounty
         </Link>
       </div>
       {content}

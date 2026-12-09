@@ -51,14 +51,14 @@ export default async function MePage({ searchParams }: MePageProps) {
               <h2 id="jobs">Submissions</h2>
               {data.jobs.length === 0 ? (
                 <p className="proseMeasure">
-                  No submissions from this wallet yet. <Link href="/pools">Find an open pool</Link> to send one.
+                  No submissions from this wallet yet. <Link href="/pools">Find an open bounty</Link> to send one.
                 </p>
               ) : (
                 <ul className={styles.jobs}>
                   {data.jobs.map((job) => (
                     <li key={job.jobId} className={styles.job}>
                       <Link href={`/pools/${job.poolId}/jobs/${job.jobId}`}>Job #{job.jobId}</Link>
-                      <span>Pool #{job.poolId}</span>
+                      <span>Bounty #{job.poolId}</span>
                       <span>{jobStateText(job)}</span>
                     </li>
                   ))}

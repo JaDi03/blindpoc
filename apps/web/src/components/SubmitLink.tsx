@@ -11,7 +11,7 @@ interface SubmitLinkProps {
   readonly className: string | undefined;
 }
 
-/** "Submit an exploit", hidden from the pool's own owner; Arc refuses that submission anyway. */
+/** "Submit a PoC", hidden from the bounty's own owner; Arc refuses that submission anyway. */
 export function SubmitLink(props: SubmitLinkProps) {
   return (
     <WalletProviders>
@@ -25,7 +25,7 @@ function Inner({ poolId, owner, className }: SubmitLinkProps) {
   if (isPoolOwner(owner, account)) return null;
   return (
     <Link href={`/submit?pool=${poolId}`} className={className}>
-      Submit an exploit
+      Submit a PoC
     </Link>
   );
 }

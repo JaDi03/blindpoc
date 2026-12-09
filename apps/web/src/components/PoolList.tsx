@@ -17,7 +17,7 @@ interface PoolListProps {
   decimals: number;
   /** Shown instead of the list when `pools` is empty. */
   empty: ReactNode;
-  /** Offer "Submit an exploit" on open pools; off in the owner's own list. */
+  /** Offer "Submit a PoC" on open bounties; off in the owner's own list. */
   showSubmit?: boolean;
 }
 
@@ -35,7 +35,7 @@ export function PoolList({ pools, decimals, empty, showSubmit = true }: PoolList
           <li key={pool.poolId} className={styles.item}>
             <div className={styles.head}>
               <h3>
-                <Link href={`/pools/${pool.poolId}`}>Pool #{pool.poolId}</Link>
+                <Link href={`/pools/${pool.poolId}`}>Bounty #{pool.poolId}</Link>
               </h3>
               <span className={pool.acceptsSubmissions ? styles.open : styles.closed}>{state}</span>
             </div>

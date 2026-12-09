@@ -19,7 +19,7 @@ export default async function ResearchersPage() {
         decimals={decimals}
         empty={
           <>
-            No pool is taking submissions right now. <Link href="/pools">See all pools</Link>.
+            No bounty is taking submissions right now. <Link href="/pools">See all bounties</Link>.
           </>
         }
       />
@@ -37,15 +37,15 @@ export default async function ResearchersPage() {
         </Link>
       </div>
       <ol className={styles.steps}>
-        <li>Pick an open pool and read its rules: the contracts, the setup and what counts as broken.</li>
-        <li>Write your exploit and lock the pool&apos;s bond. The exploit is encrypted in your browser.</li>
+        <li>Pick an open bounty and read its rules: the contracts, the setup and what counts as broken.</li>
+        <li>Write your PoC and lock the bounty&apos;s bond. It is encrypted in your browser.</li>
         <li>The enclave runs it. If it breaks the contracts, Arc pays you and returns your bond.</li>
       </ol>
 
       <section aria-labelledby="open-title" className={styles.section}>
         <div className="pageHead">
-          <h2 id="open-title">Open pools</h2>
-          <Link href="/pools">All pools</Link>
+          <h2 id="open-title">Open bounties</h2>
+          <Link href="/pools">All bounties</Link>
         </div>
         {pools}
       </section>

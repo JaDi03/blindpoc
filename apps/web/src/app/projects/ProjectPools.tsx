@@ -24,7 +24,7 @@ export function ProjectPools(props: ProjectPoolsProps) {
 function Owned({ pools, decimals }: ProjectPoolsProps) {
   const account = useConnection().address;
   if (account === undefined) {
-    return <ConnectWallet purpose="see the pools you created" />;
+    return <ConnectWallet purpose="see the bounties you created" />;
   }
   return (
     <PoolList
@@ -33,7 +33,7 @@ function Owned({ pools, decimals }: ProjectPoolsProps) {
       showSubmit={false}
       empty={
         <>
-          This wallet has not created a pool yet. <Link href="/pools/new">Create one</Link>.
+          This wallet has not created a bounty yet. <Link href="/pools/new">Create one</Link>.
         </>
       }
     />

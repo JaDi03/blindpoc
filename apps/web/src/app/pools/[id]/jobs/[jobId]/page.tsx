@@ -43,8 +43,8 @@ function TxLine({ label, at }: { label: string; at: ChainRef | null }) {
 
 function ownerAccess(job: JobDetail): string {
   if ((job.box?.client ?? null) !== null) return "Allowed, because the bounty was paid.";
-  if (job.verdict === null) return "Not allowed. Access is only possible after a confirmed exploit is paid.";
-  if (!job.verdict.pass) return "Never. The exploit was rejected, so the owner gets no access.";
+  if (job.verdict === null) return "Not allowed. Access is only possible after a confirmed PoC is paid.";
+  if (!job.verdict.pass) return "Never. The PoC was rejected, so the owner gets no access.";
   return "Not yet. The enclave grants access once the payout settles.";
 }
 
@@ -78,7 +78,7 @@ export default async function JobPage({ params }: JobPageProps) {
   return (
     <div className="pageStack">
       <div className={styles.head}>
-        <Link href={`/pools/${id}`}>Pool #{id}</Link>
+        <Link href={`/pools/${id}`}>Bounty #{id}</Link>
         <h1>Job #{job.jobId}</h1>
         <p className={styles.state}>{jobStateText(job)}</p>
       </div>
@@ -87,14 +87,14 @@ export default async function JobPage({ params }: JobPageProps) {
         <h2 id="timeline">On Arc</h2>
         <ul className={styles.steps}>
           {job.submitted?.txHash === job.opened.txHash ? (
-            <TxLine label="Bond locked and encrypted exploit submitted" at={job.submitted} />
+            <TxLine label="Bond locked and encrypted PoC submitted" at={job.submitted} />
           ) : (
             <>
               <TxLine label="Bond locked and job opened" at={job.opened} />
-              <TxLine label="Encrypted exploit submitted" at={job.submitted} />
+              <TxLine label="Encrypted PoC submitted" at={job.submitted} />
             </>
           )}
-          <TxLine label={job.verdict?.pass === true ? "Verdict: exploit confirmed" : "Verdict: exploit rejected"} at={job.verdict} />
+          <TxLine label={job.verdict?.pass === true ? "Verdict: PoC confirmed" : "Verdict: PoC rejected"} at={job.verdict} />
           <TxLine label="Payout and bond settled" at={job.released} />
         </ul>
         <p className={styles.muted}>
@@ -104,12 +104,12 @@ export default async function JobPage({ params }: JobPageProps) {
       </section>
 
       <section aria-labelledby="privacy" className={styles.section}>
-        <h2 id="privacy">Who can read this exploit</h2>
+        <h2 id="privacy">Who can read this PoC</h2>
         {box === null ? (
           <p className="proseMeasure">
             {job.submitted === null
-              ? "No exploit has been sent for this job yet."
-              : "The encrypted exploit for this job could not be found on Sui."}
+              ? "No PoC has been sent for this job yet."
+              : "The encrypted PoC for this job could not be found on Sui."}
           </p>
         ) : (
           <ol className={styles.proofs}>
@@ -132,7 +132,7 @@ export default async function JobPage({ params }: JobPageProps) {
               <dl className={styles.facts}>
                 <dt>Evaluation enclave</dt>
                 <dd>{boxBoundToEnclave ? "Allowed, and it is the attested enclave below." : "Allowed."}</dd>
-                <dt>Pool owner</dt>
+                <dt>Bounty owner</dt>
                 <dd>{ownerAccess(job)}</dd>
                 <dt>Anyone else</dt>
                 <dd>Never, including the whitehat&apos;s own server and this website.</dd>
@@ -172,11 +172,11 @@ export default async function JobPage({ params }: JobPageProps) {
               )}
             </li>
             <li>
-              <h3>The public verdict carries no exploit</h3>
+              <h3>The public verdict carries no PoC</h3>
               {job.verdict !== null ? (
                 <>
                   <p className="proseMeasure">
-                    Arc stores only the result and a hash of the verdict. The steps of the exploit are never published.
+                    Arc stores only the result and a hash of the verdict. The steps of the PoC are never published.
                   </p>
                   <HashValue value={job.verdict.verdictHash} label="verdict hash" />
                   <Link href={`/verify?job=${job.jobId}`}>Check the signature and the public record</Link>
@@ -191,7 +191,7 @@ export default async function JobPage({ params }: JobPageProps) {
 
       {box?.client != null && box.blobId !== null ? (
         <section aria-labelledby="owner-read" className={styles.section}>
-          <h2 id="owner-read">Read the paid exploit</h2>
+          <h2 id="owner-read">Read the paid PoC</h2>
           <OwnerRead
             boxId={box.boxId}
             boxClient={box.client}

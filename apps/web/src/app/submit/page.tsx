@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { SubmitClient } from "./SubmitClient.tsx";
 
 export const metadata: Metadata = {
-  title: "Submit an exploit · BlindPoC",
+  title: "Submit a PoC · BlindPoC",
 };
 
 interface SubmitPageProps {
