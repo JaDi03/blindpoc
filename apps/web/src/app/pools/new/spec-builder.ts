@@ -110,6 +110,32 @@ export function readArtifact(json: string): Artifact {
   };
 }
 
+/** A valid spec name from a file name (`TokenVault.json` → `tokenvault`), unlike any name in `taken`. */
+export function nameFromFile(fileName: string, taken: readonly string[]): string {
+  const stem = fileName.replace(/\.json$/i, "").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  const start = stem.replace(/^[^a-z]+/, "");
+  const base = (start === "" ? "contract" : start).slice(0, 28);
+  if (!taken.includes(base) && base !== "new") return base;
+  for (let i = 2; ; i += 1) {
+    const candidate = `${base}${String(i)}`;
+    if (!taken.includes(candidate)) return candidate;
+  }
+}
+
+/** True when the ABI has `balanceOf(address) view returns (uint256)`, so its balances can be measured. */
+export function hasTokenBalances(artifact: Artifact): boolean {
+  return artifact.abi.some(
+    (item) =>
+      item.type === "function" &&
+      item.name === "balanceOf" &&
+      item.stateMutability === "view" &&
+      item.inputs.length === 1 &&
+      item.inputs[0]?.type === "address" &&
+      item.outputs.length === 1 &&
+      item.outputs[0]?.type === "uint256",
+  );
+}
+
 /** Fixed simulated address for a spec name: no one holds its key, it only exists in the run. */
 export function simulatedAddress(label: string): Hex {
   return `0x${keccak256(stringToBytes(`blindpoc:simulated:${label}`)).slice(-40)}`;

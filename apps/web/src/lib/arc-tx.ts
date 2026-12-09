@@ -7,11 +7,16 @@ export class ActionError extends Error {}
 
 /** Switches to Arc, signs, and waits for the receipt; only a successful receipt counts as done. */
 export async function sendArcTx(write: () => Promise<Hex>, revertText: string): Promise<Hex> {
+  return (await sendArcTxReceipt(write, revertText)).transactionHash;
+}
+
+/** Same as `sendArcTx`, returning the successful receipt so its logs can be read. */
+export async function sendArcTxReceipt(write: () => Promise<Hex>, revertText: string) {
   await switchChain(wagmiConfig, { chainId: ARC_CHAIN.id });
   const hash = await write();
   const receipt = await waitForTransactionReceipt(wagmiConfig, { hash });
   if (receipt.status !== "success") throw new ActionError(revertText);
-  return hash;
+  return receipt;
 }
 
 export function describeTxError(err: unknown): string {

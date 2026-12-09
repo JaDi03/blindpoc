@@ -1,0 +1,172 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-inline-size: 48rem;
+}
+
+.rows {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  inline-size: 100%;
+}
+
+.inline .field {
+  inline-size: auto;
+}
+
+.field label,
+.fieldset legend {
+  font-weight: 600;
+}
+
+.field input:not([type="file"]),
+.field select {
+  min-block-size: 2.75rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+  background-color: var(--color-bg-page);
+  inline-size: 100%;
+  max-inline-size: 36rem;
+}
+
+.field input.short {
+  max-inline-size: 12rem;
+}
+
+.field input[type="file"] {
+  min-block-size: 2.75rem;
+  max-inline-size: 100%;
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--color-fail-fg);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--space-4);
+}
+
+.columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 12rem;
+}
+
+.fieldset legend {
+  padding: 0;
+  margin-block-end: var(--space-1);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 2.75rem;
+}
+
+.check input {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin: 0;
+}
+
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-bg-surface);
+}
+
+.primary,
+.secondary {
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  padding: var(--space-2) var(--space-4);
+  border: var(--border-strong);
+}
+
+.primary {
+  background-color: var(--color-accent-solid);
+  border-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+}
+
+.primary:hover:not(:disabled) {
+  background-color: var(--color-accent-hover);
+}
+
+.secondary {
+  background-color: var(--color-bg-page);
+}
+
+.primary:disabled,
+.secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.section > button,
+.row > button {
+  align-self: flex-start;
+}
+
+.muted {
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+
+.error {
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-fail-bg);
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.errorText {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
