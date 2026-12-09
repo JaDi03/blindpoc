@@ -12,10 +12,11 @@ import { SealClient, type KeyServerConfig, type SealCompatibleClient } from "@my
 import type { Transaction as SuiTransaction } from "@mysten/sui/transactions";
 import { Transaction } from "@mysten/sui/transactions";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
-import { bytesToHex, hexToBytes, type Hex } from "viem";
+import { bytesToHex, type Hex } from "viem";
 import type { ArcWriteClient } from "../arc/client.ts";
 import { SUI_TESTNET_DEFAULTS, type EnclaveIdentityConfig } from "../config.ts";
 import { buildPoc, type PocStep } from "../runner/run-poc.ts";
+import { buildPocBoxSealIdWithNonce } from "../sui/poc-box-seal-id.ts";
 import {
   type SuiIdentityReader,
   type VerifiedEnclaveIdentity,
@@ -48,17 +49,11 @@ export function buildPocBoxSealId(
   boxId: string,
   nonce: Uint8Array = randomSealNonce(),
 ): SealId {
-  if (nonce.byteLength < 1) {
-    throw new WhitehatClientError("Seal nonce must be at least 1 byte");
+  try {
+    return buildPocBoxSealIdWithNonce(boxId, nonce);
+  } catch (err) {
+    throw new WhitehatClientError(err instanceof Error ? err.message : "invalid Seal identity");
   }
-  const boxBytes = hexToBytes(normalizeSuiAddress(boxId) as Hex);
-  if (boxBytes.byteLength !== 32) {
-    throw new WhitehatClientError("boxId must normalize to 32 bytes");
-  }
-  const out = new Uint8Array(32 + nonce.byteLength);
-  out.set(boxBytes, 0);
-  out.set(nonce, 32);
-  return out as SealId;
 }
 
 export interface CreatePocBoxArgs {

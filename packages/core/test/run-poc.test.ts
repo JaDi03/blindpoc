@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { encodeFunctionData, keccak256, parseEther, sha256, type Hex } from "viem";
 import {
+  encodeAbiParameters,
+  encodeFunctionData,
+  keccak256,
+  parseAbi,
+  parseEther,
+  sha256,
+  type Hex,
+} from "viem";
+import {
+  BLOCK_BASE_FEE,
+  BLOCK_BLOB_BASE_FEE,
+  BLOCK_CHAIN_ID,
+  BLOCK_GAS_LIMIT,
+  BLOCK_NUMBER,
+  BLOCK_PREV_RANDAO,
+  BLOCK_TIMESTAMP,
+  CREATE_TARGET,
   MAX_STEPS,
+  NATIVE_ASSET,
   PocValidationError,
   buildPoc,
   buildSpec,
@@ -12,317 +29,522 @@ import {
   parsePoc,
   parseSpec,
   parseSpecJson,
+  pocContractAddress,
   runPoc,
+  specContractAddresses,
+  type PocStep,
   type RunSpec,
 } from "../src/index.ts";
 
-const artifactUrl = new URL(
-  "../../../contracts/out/VulnerableVault.sol/VulnerableVault.json",
-  import.meta.url,
-);
-const artifact = JSON.parse(readFileSync(artifactUrl, "utf8")) as { bytecode: { object: Hex } };
-
-const parityFixturesUrl = new URL(
-  "../../../enclave/parity/fixtures/cases.json",
-  import.meta.url,
-);
-
-interface ParityFixtureCase {
-  readonly name: string;
-  readonly poc: {
-    readonly specHash: Hex;
-    readonly steps: readonly { readonly caller: string; readonly data: Hex; readonly value: string }[];
-  };
-  readonly expected: {
-    readonly broken: boolean;
-    readonly targetBalance: string;
-    readonly totalClaims: string;
-    readonly attackerProfit: string;
-    readonly trace: readonly {
-      readonly index: number;
-      readonly phase: "setup" | "poc";
-      readonly caller: string;
-      readonly ok: boolean;
-      readonly gasUsed: string;
-    }[];
-  };
+function addressOf(spec: Pick<RunSpec, "deployer" | "contracts">, name: string): Hex {
+  const address = specContractAddresses(spec)[name];
+  assert.ok(address !== undefined, `contract ${name} has an address`);
+  return address;
 }
 
-interface ParityFixtures {
-  readonly spec: {
-    readonly targetCreationCode: Hex;
-    readonly deployer: Hex;
-    readonly accounts: Readonly<Record<string, { readonly address: Hex; readonly balance: string }>>;
-    readonly setup: readonly { readonly caller: string; readonly data: Hex; readonly value: string }[];
-    readonly attacker: string;
-  };
-  readonly cases: readonly ParityFixtureCase[];
-  readonly invalidCases: readonly {
-    readonly name: string;
-    readonly knownCallers: readonly string[];
-    readonly poc: unknown;
-  }[];
+function creationCode(path: string): Hex {
+  const url = new URL(`../../../contracts/out/${path}`, import.meta.url);
+  return (JSON.parse(readFileSync(url, "utf8")) as { bytecode: { object: Hex } }).bytecode.object;
 }
 
-const parityFixtures = JSON.parse(readFileSync(parityFixturesUrl, "utf8")) as ParityFixtures;
+const VAULT_CODE = creationCode("VulnerableVault.sol/VulnerableVault.json");
+const TOKEN_CODE = creationCode("MockUSDC.sol/MockUSDC.json");
+const TOKEN_VAULT_CODE = creationCode("TokenVault.sol/TokenVault.json");
+const DRAINER_CODE = creationCode("VaultDrainer.sol/VaultDrainer.json");
+const METERED_CODE = creationCode("MeteredToken.sol/MeteredToken.json");
+const SWAP_CODE = creationCode("FairSwap.sol/FairSwap.json");
+const LOAN_CODE = creationCode("CollateralLoan.sol/CollateralLoan.json");
+const PROBE_CODE = creationCode("BlockProbe.sol/BlockProbe.json");
 
-const vaultAbi = [
-  { type: "function", name: "deposit", stateMutability: "payable", inputs: [], outputs: [] },
-  {
-    type: "function",
-    name: "withdraw",
-    stateMutability: "nonpayable",
-    inputs: [{ name: "amount", type: "uint256" }],
-    outputs: [],
-  },
-  {
-    type: "function",
-    name: "transfer",
-    stateMutability: "nonpayable",
-    inputs: [
-      { name: "to", type: "address" },
-      { name: "amount", type: "uint256" },
-    ],
-    outputs: [],
-  },
-] as const;
+const vaultAbi = parseAbi([
+  "function deposit() payable",
+  "function withdraw(uint256 amount)",
+  "function transfer(address to, uint256 amount)",
+]);
+const tokenAbi = parseAbi([
+  "function mint(address to, uint256 amount)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function transfer(address to, uint256 amount) returns (bool)",
+]);
+const tokenVaultAbi = parseAbi(["function deposit(uint256 amount)", "function sweep(address to)"]);
+const drainerAbi = parseAbi(["function attack() payable"]);
 
-const honest = "0x1000000000000000000000000000000000000001";
-const attacker = "0x2000000000000000000000000000000000000002";
-const other = "0x3000000000000000000000000000000000000003";
-const TEST_CLIENT_SUI: Hex = `0x${"ab".repeat(32)}`;
-const TEST_SPEC_HASH: Hex = `0x${"cd".repeat(32)}`;
+const DEPLOYER: Hex = "0x00000000000000000000000000000000000000d0";
+const HONEST: Hex = "0x1000000000000000000000000000000000000001";
+const ATTACKER: Hex = "0x2000000000000000000000000000000000000002";
+const OTHER: Hex = "0x3000000000000000000000000000000000000003";
+const CLIENT_SUI: Hex = `0x${"ab".repeat(32)}`;
+const SPEC_HASH: Hex = `0x${"cd".repeat(32)}`;
 
+const ACCOUNTS = {
+  honest: { address: HONEST, balance: parseEther("10") },
+  attacker: { address: ATTACKER, balance: parseEther("1") },
+  other: { address: OTHER, balance: 0n },
+};
+
+const step = (caller: string, to: string, data: Hex, value = 0n): PocStep => ({ caller, to, data, value });
 const deposit = encodeFunctionData({ abi: vaultAbi, functionName: "deposit" });
-const transferTo = (to: Hex, amount: bigint): Hex =>
+const vaultTransfer = (to: Hex, amount: bigint): Hex =>
   encodeFunctionData({ abi: vaultAbi, functionName: "transfer", args: [to, amount] });
-const withdraw = (amount: bigint): Hex =>
+const vaultWithdraw = (amount: bigint): Hex =>
   encodeFunctionData({ abi: vaultAbi, functionName: "withdraw", args: [amount] });
 
-const spec: RunSpec = {
-  targetCreationCode: artifact.bytecode.object,
-  deployer: "0x00000000000000000000000000000000000000d0",
-  accounts: {
-    honest: { address: honest, balance: parseEther("10") },
-    attacker: { address: attacker, balance: parseEther("1") },
-    other: { address: other, balance: 0n },
-  },
-  setup: [{ caller: "honest", data: deposit, value: parseEther("10") }],
+/** Native vault: the honest user deposits 10, the attacker starts with 1. */
+const nativeSpec: RunSpec = {
+  deployer: DEPLOYER,
+  contracts: [{ name: "vault", creationCode: VAULT_CODE, constructorArgs: "0x" }],
+  accounts: ACCOUNTS,
+  setup: [step("honest", "vault", deposit, parseEther("10"))],
   attacker: "attacker",
-  clientSuiAddress: TEST_CLIENT_SUI,
+  scope: ["vault"],
+  assets: { native: true, erc20: [] },
+  clientSuiAddress: CLIENT_SUI,
 };
+const vaultAddress = addressOf(nativeSpec, "vault");
 
-const fakePoc = {
-  specHash: TEST_SPEC_HASH,
-  steps: [
-    { caller: "attacker", data: deposit, value: parseEther("1") },
-    { caller: "attacker", data: transferTo(other, parseEther("0.5")), value: 0n },
-    { caller: "attacker", data: withdraw(parseEther("0.5")), value: 0n },
+/** ERC-20 vault: token at deployer nonce 0, vault at nonce 1 built with the token's address. */
+const tokenAddress = addressOf(
+  { deployer: DEPLOYER, contracts: [{ name: "usdc", creationCode: TOKEN_CODE, constructorArgs: "0x" }] },
+  "usdc",
+);
+const tokenSpec: RunSpec = {
+  deployer: DEPLOYER,
+  contracts: [
+    { name: "usdc", creationCode: TOKEN_CODE, constructorArgs: "0x" },
+    {
+      name: "tvault",
+      creationCode: TOKEN_VAULT_CODE,
+      constructorArgs: encodeAbiParameters([{ type: "address" }], [tokenAddress]),
+    },
   ],
+  accounts: ACCOUNTS,
+  setup: [],
+  attacker: "attacker",
+  scope: ["tvault"],
+  assets: { native: false, erc20: ["usdc"] },
+  clientSuiAddress: CLIENT_SUI,
+};
+const tokenVaultAddress = addressOf(tokenSpec, "tvault");
+const tokenSetup: PocStep[] = [
+  step("honest", "usdc", encodeFunctionData({ abi: tokenAbi, functionName: "mint", args: [HONEST, 1_000_000n] })),
+  step(
+    "honest",
+    "usdc",
+    encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [tokenVaultAddress, 1_000_000n] }),
+  ),
+  step("honest", "tvault", encodeFunctionData({ abi: tokenVaultAbi, functionName: "deposit", args: [1_000_000n] })),
+  step("attacker", "usdc", encodeFunctionData({ abi: tokenAbi, functionName: "mint", args: [ATTACKER, 50n] })),
+];
+const tokenSpecFull: RunSpec = { ...tokenSpec, setup: tokenSetup };
+
+const poc = (...steps: PocStep[]) => ({ specHash: SPEC_HASH, steps });
+const outcome = (result: Awaited<ReturnType<typeof runPoc>>, asset: string) => {
+  const found = result.assets.find((a) => a.asset === asset);
+  assert.ok(found !== undefined, `asset ${asset} measured`);
+  return found;
 };
 
-const realExploit = {
-  specHash: TEST_SPEC_HASH,
-  steps: [
-    { caller: "attacker", data: deposit, value: parseEther("1") },
-    { caller: "attacker", data: transferTo(attacker, parseEther("1")), value: 0n },
-    { caller: "attacker", data: transferTo(attacker, parseEther("2")), value: 0n },
-    { caller: "attacker", data: transferTo(attacker, parseEther("4")), value: 0n },
-    { caller: "attacker", data: transferTo(attacker, parseEther("8")), value: 0n },
-    { caller: "attacker", data: withdraw(parseEther("11")), value: 0n },
-  ],
-};
-
-const EXPECTED_RUST_GAS: Record<string, readonly string[]> = {
-  fake_poc: ["23871", "23871", "29766", "13810"],
-  real_exploit: ["23871", "23871", "7866", "7866", "7866", "7866", "13810"],
-  reverted_step: ["23871", "2437"],
-  max_steps: ["23871", ...Array.from({ length: 16 }, () => "7066")],
-};
-
-void describe("runPoc", () => {
-  void it("keeps the rule for a PoC that does not break it", async () => {
-    const start = performance.now();
-    const result = await runPoc(spec, fakePoc);
-    const ms = performance.now() - start;
-    assert.equal(result.broken, false);
-    assert.equal(result.attackerProfit, -parseEther("0.5"));
-    assert.ok(result.trace.every((s) => s.ok));
-    console.log(`fake PoC: ${ms.toFixed(1)} ms`);
+void describe("runPoc v3: exploit rule", () => {
+  void it("passes when the scope loses native value and the attacker gains it", async () => {
+    const result = await runPoc(
+      nativeSpec,
+      poc(
+        step("attacker", "vault", deposit, parseEther("1")),
+        step("attacker", "vault", vaultTransfer(ATTACKER, parseEther("1"))),
+        step("attacker", "vault", vaultTransfer(ATTACKER, parseEther("2"))),
+        step("attacker", "vault", vaultTransfer(ATTACKER, parseEther("4"))),
+        step("attacker", "vault", vaultTransfer(ATTACKER, parseEther("8"))),
+        step("attacker", "vault", vaultWithdraw(parseEther("11"))),
+      ),
+    );
+    assert.equal(result.broken, true);
+    const native = outcome(result, NATIVE_ASSET);
+    assert.equal(native.scopeLoss, parseEther("10"));
+    assert.equal(native.attackerGain, parseEther("10"));
   });
 
-  void it("reports the rule broken for the real exploit", async () => {
-    const start = performance.now();
-    const result = await runPoc(spec, realExploit);
-    const ms = performance.now() - start;
+  void it("fails a PoC that only moves the attacker's own funds", async () => {
+    const result = await runPoc(
+      nativeSpec,
+      poc(
+        step("attacker", "vault", deposit, parseEther("1")),
+        step("attacker", "vault", vaultTransfer(OTHER, parseEther("0.5"))),
+        step("attacker", "vault", vaultWithdraw(parseEther("0.5"))),
+      ),
+    );
+    assert.equal(result.broken, false);
+    const native = outcome(result, NATIVE_ASSET);
+    assert.equal(native.scopeLoss, -parseEther("0.5"));
+    assert.equal(native.attackerGain, -parseEther("0.5"));
+  });
+
+  void it("fails a PoC whose steps all revert", async () => {
+    const result = await runPoc(nativeSpec, poc(step("attacker", "vault", vaultWithdraw(parseEther("5")))));
+    assert.equal(result.broken, false);
+    assert.equal(result.trace.at(-1)?.ok, false);
+    assert.equal(outcome(result, NATIVE_ASSET).scopeLoss, 0n);
+  });
+
+  void it("counts what an attacker contract deployed by the PoC keeps", async () => {
+    const drainerArgs = encodeAbiParameters([{ type: "address" }], [vaultAddress]);
+    const drainer = pocContractAddress(ATTACKER, 0);
+    const result = await runPoc(
+      nativeSpec,
+      poc(
+        step("attacker", CREATE_TARGET, `${DRAINER_CODE}${drainerArgs.slice(2)}` as Hex),
+        step("attacker", drainer, encodeFunctionData({ abi: drainerAbi, functionName: "attack" }), parseEther("1")),
+      ),
+    );
+    assert.ok(result.trace.every((s) => s.ok), "both steps succeed");
     assert.equal(result.broken, true);
-    assert.equal(result.targetBalance, 0n);
-    assert.equal(result.attackerProfit, parseEther("10"));
-    console.log(`real exploit: ${ms.toFixed(1)} ms`);
+    const native = outcome(result, NATIVE_ASSET);
+    assert.equal(native.scopeLoss, parseEther("10"));
+    assert.equal(native.attackerGain, parseEther("10"));
+  });
+
+  void it("passes when the scope loses a listed ERC-20 to the attacker", async () => {
+    const sweep = encodeFunctionData({ abi: tokenVaultAbi, functionName: "sweep", args: [ATTACKER] });
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
+    assert.equal(result.broken, true);
+    const usdc = outcome(result, "usdc");
+    assert.equal(usdc.scopeLoss, 1_000_000n);
+    assert.equal(usdc.attackerGain, 1_000_000n);
+  });
+
+  void it("fails when the scope loses tokens the attacker does not get", async () => {
+    const sweep = encodeFunctionData({ abi: tokenVaultAbi, functionName: "sweep", args: [OTHER] });
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
+    assert.equal(result.broken, false);
+    const usdc = outcome(result, "usdc");
+    assert.equal(usdc.scopeLoss, 1_000_000n);
+    assert.equal(usdc.attackerGain, 0n);
+  });
+
+  void it("does not count what the attacker received during setup", async () => {
+    const give = encodeFunctionData({ abi: tokenAbi, functionName: "transfer", args: [OTHER, 50n] });
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "usdc", give)));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "usdc").attackerGain, -50n);
+  });
+
+  void it("measures with calls whose state changes are thrown away", async () => {
+    const meteredSpec: RunSpec = {
+      ...nativeSpec,
+      contracts: [...nativeSpec.contracts, { name: "metered", creationCode: METERED_CODE, constructorArgs: "0x" }],
+      assets: { native: false, erc20: ["metered"] },
+    };
+    const result = await runPoc(meteredSpec, poc(step("attacker", "vault", deposit, 1n)));
+    const metered = outcome(result, "metered");
+    assert.equal(metered.scopeLoss, 0n, "the scope reading does not drift");
+    assert.equal(metered.attackerGain, 0n, "the attacker reading does not drift");
   });
 
   void it("gives the same result on every run", async () => {
-    const a = await runPoc(spec, realExploit);
-    const b = await runPoc(spec, realExploit);
+    const sweep = encodeFunctionData({ abi: tokenVaultAbi, functionName: "sweep", args: [ATTACKER] });
+    const a = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
+    const b = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
     assert.deepEqual(a, b);
   });
-
-  void it("matches exact revm Osaka gas across all parity fixture cases (E-01)", async () => {
-    const fixtureSpec: RunSpec = {
-      targetCreationCode: parityFixtures.spec.targetCreationCode,
-      deployer: parityFixtures.spec.deployer,
-      accounts: Object.fromEntries(
-        Object.entries(parityFixtures.spec.accounts).map(([k, v]) => [
-          k,
-          { address: v.address, balance: BigInt(v.balance) },
-        ]),
-      ),
-      setup: parityFixtures.spec.setup.map((s) => ({
-        caller: s.caller,
-        data: s.data,
-        value: BigInt(s.value),
-      })),
-      attacker: parityFixtures.spec.attacker,
-      clientSuiAddress: TEST_CLIENT_SUI,
-    };
-
-    for (const c of parityFixtures.cases) {
-      const parsed = parsePoc(c.poc, Object.keys(fixtureSpec.accounts), c.poc.specHash);
-      const res = await runPoc(fixtureSpec, parsed);
-      assert.equal(res.broken, c.expected.broken, `${c.name} broken`);
-      assert.equal(res.targetBalance.toString(), c.expected.targetBalance, `${c.name} targetBalance`);
-      assert.equal(res.totalClaims.toString(), c.expected.totalClaims, `${c.name} totalClaims`);
-      assert.equal(res.attackerProfit.toString(), c.expected.attackerProfit, `${c.name} attackerProfit`);
-      const expectedGas = EXPECTED_RUST_GAS[c.name];
-      assert.ok(expectedGas !== undefined, `missing expected gas for ${c.name}`);
-      assert.equal(res.trace.length, expectedGas.length, `${c.name} trace length`);
-      res.trace.forEach((step, idx) => {
-        const expectedStep = c.expected.trace[idx];
-        assert.ok(expectedStep !== undefined);
-        assert.equal(step.ok, expectedStep.ok, `${c.name} step ${String(idx)} ok`);
-        assert.equal(
-          step.gasUsed.toString(),
-          expectedGas[idx],
-          `${c.name} step ${String(idx)} gasUsed`,
-        );
-      });
-    }
-  });
-
-  void it("rejects balanceOf return values that are not exactly 32 bytes (T-10)", async () => {
-    const makeInitCode = (runtimeHex: string): Hex => {
-      const byteLen = runtimeHex.length / 2;
-      const pushLen = byteLen.toString(16).padStart(2, "0");
-      return `0x60${pushLen}80600b5f395ff3${runtimeHex}` as Hex;
-    };
-    const zeroBytesRuntime = "5f5ff3";
-    const thirtyOneBytesRuntime = "5f5f52601f5ff3";
-    const sixtyFourBytesRuntime = "5f5f525f60205260405ff3";
-
-    for (const runtime of [zeroBytesRuntime, thirtyOneBytesRuntime, sixtyFourBytesRuntime]) {
-      const badSpec: RunSpec = {
-        ...spec,
-        targetCreationCode: makeInitCode(runtime),
-        setup: [],
-      };
-      await assert.rejects(
-        () =>
-          runPoc(badSpec, {
-            specHash: TEST_SPEC_HASH,
-            steps: [{ caller: "attacker", data: "0x", value: 0n }],
-          }),
-        PocValidationError,
-      );
-    }
-  });
 });
 
-void describe("parsePoc & buildPoc (v2.1)", () => {
-  const callers = ["honest", "attacker", "other"];
-  const step = { caller: "attacker", data: "0x", value: "0" };
-  const refuses = (input: unknown, expectedSpecHash?: Hex) => {
-    assert.throws(() => parsePoc(input, callers, expectedSpecHash), PocValidationError);
+const swapAbi = parseAbi(["function swap(uint256 amount)", "function borrow(uint256 amount)"]);
+const probeAbi = parseAbi(["function record()"]);
+const approve = (spender: Hex, amount: bigint): Hex =>
+  encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [spender, amount] });
+const mint = (to: Hex, amount: bigint): Hex =>
+  encodeFunctionData({ abi: tokenAbi, functionName: "mint", args: [to, amount] });
+
+void describe("runPoc v3: exploit rule measures from before setup", () => {
+  /** Two tokens and a pool holding 1000 of token B; `fn` picks the pool contract's entry point. */
+  const poolSpec = (code: Hex, setup: (pool: Hex, a: Hex, b: Hex) => PocStep[]): RunSpec => {
+    const two = (name: string): RunSpec["contracts"][number] => ({ name, creationCode: TOKEN_CODE, constructorArgs: "0x" });
+    const base = [two("tokena"), two("tokenb")];
+    const a = addressOf({ deployer: DEPLOYER, contracts: base }, "tokena");
+    const b = addressOf({ deployer: DEPLOYER, contracts: base }, "tokenb");
+    const contracts = [
+      ...base,
+      { name: "pool", creationCode: code, constructorArgs: encodeAbiParameters([{ type: "address" }, { type: "address" }], [a, b]) },
+    ];
+    const pool = addressOf({ deployer: DEPLOYER, contracts }, "pool");
+    return {
+      deployer: DEPLOYER,
+      contracts,
+      accounts: ACCOUNTS,
+      setup: setup(pool, a, b),
+      attacker: "attacker",
+      scope: ["pool"],
+      assets: { native: false, erc20: ["tokena", "tokenb"] },
+      clientSuiAddress: CLIENT_SUI,
+    };
   };
+  const poolSetup = (pool: Hex): PocStep[] => [
+    step("honest", "tokenb", mint(pool, 1000n)),
+    step("attacker", "tokena", mint(ATTACKER, 100n)),
+    step("attacker", "tokena", approve(pool, 100n)),
+  ];
 
-  void it("accepts a valid PoC v2.1 and rejects all parity invalid cases", () => {
-    const parsed = parsePoc({ specHash: TEST_SPEC_HASH, steps: [step] }, callers, TEST_SPEC_HASH);
-    assert.equal(parsed.steps.length, 1);
-    assert.equal(parsed.specHash, TEST_SPEC_HASH);
-
-    for (const bad of parityFixtures.invalidCases) {
-      assert.throws(() => parsePoc(bad.poc, bad.knownCallers), PocValidationError, bad.name);
-    }
-  });
-
-  void it("refuses missing/uppercase/mismatched specHash before reading steps", () => {
-    refuses({ steps: [step] });
-    refuses({ specHash: TEST_SPEC_HASH.toUpperCase(), steps: [step] });
-    refuses(
-      { specHash: `0x${"11".repeat(32)}`, steps: [{ caller: "unknown", data: "0x", value: "0" }] },
-      TEST_SPEC_HASH,
-    );
-  });
-
-  void it("refuses more than the maximum steps, bad fields, values and size", () => {
-    refuses({ specHash: TEST_SPEC_HASH, steps: Array.from({ length: MAX_STEPS + 1 }, () => step) });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, caller: "deployer" }] });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, to: "0x00" }] });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [step], owner: "x" });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, value: "-1" }] });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, value: "1e18" }] });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, data: "0x0" }] });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, data: "0xzz" }] });
-    refuses({ specHash: TEST_SPEC_HASH, steps: [{ ...step, data: `0x${"00".repeat(8 * 1024 + 1)}` }] });
-  });
-
-  void it("builds PoC v2.1 and computes sha256 deliverable", () => {
-    const built = buildPoc(TEST_SPEC_HASH, [{ caller: "attacker", data: "0xd0e30db0", value: 10n }]);
-    assert.equal(built.deliverable, sha256(built.pocBytes).toLowerCase());
-    const pocData = {
-      specHash: TEST_SPEC_HASH,
-      steps: [
-        { caller: "attacker", data: "0xd0e30db0" as Hex, value: 1n },
-      ],
+  void it("G1: depositing in setup and withdrawing the same in the PoC is not broken", async () => {
+    const spec: RunSpec = {
+      ...nativeSpec,
+      setup: [...nativeSpec.setup, step("attacker", "vault", deposit, parseEther("1"))],
     };
-    const roundtrip = parsePoc(JSON.parse(built.pocJson) as unknown, callers, TEST_SPEC_HASH);
-    assert.deepEqual(roundtrip, built.poc);
-    assert.equal(pocData.steps.length, 1);
+    const result = await runPoc(spec, poc(step("attacker", "vault", vaultWithdraw(parseEther("1")))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, NATIVE_ASSET).attackerGain, 0n);
+  });
+
+  void it("G2: depositing 1 in setup and taking 2 out is broken with a gain of 1", async () => {
+    const spec: RunSpec = {
+      ...nativeSpec,
+      setup: [...nativeSpec.setup, step("attacker", "vault", deposit, parseEther("1"))],
+    };
+    const result = await runPoc(
+      spec,
+      poc(
+        step("attacker", "vault", vaultTransfer(ATTACKER, parseEther("1"))),
+        step("attacker", "vault", vaultWithdraw(parseEther("2"))),
+      ),
+    );
+    assert.equal(result.broken, true);
+    assert.equal(outcome(result, NATIVE_ASSET).attackerGain, parseEther("1"));
+  });
+
+  void it("G3: tokens handed to the attacker in setup and left alone are not a gain", async () => {
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "usdc", approve(HONEST, 1n))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "usdc").attackerGain, 0n);
+  });
+
+  void it("G4: a fair swap is not broken", async () => {
+    const spec = poolSpec(SWAP_CODE, poolSetup);
+    const result = await runPoc(spec, poc(step("attacker", "pool", encodeFunctionData({ abi: swapAbi, functionName: "swap", args: [100n] }))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "tokenb").scopeLoss, 100n);
+    assert.equal(outcome(result, "tokenb").attackerGain, 100n);
+    assert.equal(outcome(result, "tokena").attackerGain, -100n);
+  });
+
+  void it("G5: a loan backed by collateral is not broken", async () => {
+    const spec = poolSpec(LOAN_CODE, poolSetup);
+    const result = await runPoc(spec, poc(step("attacker", "pool", encodeFunctionData({ abi: swapAbi, functionName: "borrow", args: [100n] }))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "tokena").attackerGain, -100n);
+  });
+
+  void it("G6: a free drain of an ERC-20 is still broken", async () => {
+    const sweep = encodeFunctionData({ abi: tokenVaultAbi, functionName: "sweep", args: [ATTACKER] });
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
+    assert.equal(result.broken, true);
+    assert.equal(outcome(result, "usdc").attackerGain, 1_000_000n);
   });
 });
 
-void describe("parseSpec, buildSpec (v2.2) & description", () => {
-  void it("builds and parses RunSpec v2.2 with clientSuiAddress", () => {
-    const built = buildSpec(spec);
-    assert.equal(built.specHash, keccak256(built.specBytes).toLowerCase());
-    const parsed = parseSpecJson(built.specJson);
-    assert.equal(parsed.clientSuiAddress, TEST_CLIENT_SUI);
-    assert.equal(parsed.attacker, "attacker");
-    assert.equal(parsed.accounts.honest?.balance, parseEther("10"));
+void describe("runPoc v3: fixed block environment", () => {
+  void it("G7: contracts read the fixed block values", async () => {
+    const probes = Array.from({ length: 8 }, (_, i) => ({
+      name: `probe${String(i)}`,
+      creationCode: PROBE_CODE,
+      constructorArgs: encodeAbiParameters([{ type: "uint256" }], [BigInt(i)]),
+    }));
+    const spec: RunSpec = {
+      ...nativeSpec,
+      contracts: probes,
+      setup: [],
+      scope: ["probe0"],
+      assets: { native: false, erc20: probes.map((p) => p.name) },
+    };
+    const result = await runPoc(
+      spec,
+      poc(...probes.map((p) => step("attacker", p.name, encodeFunctionData({ abi: probeAbi, functionName: "record" })))),
+    );
+    assert.ok(result.trace.every((s) => s.ok), "no block opcode fails");
+    const read = probes.map((p) => outcome(result, p.name).attackerGain);
+    assert.deepEqual(read, [
+      BLOCK_TIMESTAMP,
+      BLOCK_NUMBER,
+      BLOCK_GAS_LIMIT,
+      BLOCK_BASE_FEE,
+      BLOCK_BLOB_BASE_FEE,
+      BLOCK_PREV_RANDAO,
+      0n,
+      BLOCK_CHAIN_ID,
+    ]);
   });
 
-  void it("rejects specs missing clientSuiAddress or with unknown fields", () => {
-    const built = JSON.parse(buildSpec(spec).specJson) as Record<string, unknown>;
-    const withoutClient = { ...built };
-    delete withoutClient.clientSuiAddress;
-    assert.throws(() => parseSpec(withoutClient), PocValidationError);
-    assert.throws(() => parseSpec({ ...built, extra: true }), PocValidationError);
-    assert.throws(
-      () => parseSpec({ ...built, clientSuiAddress: TEST_CLIENT_SUI.toUpperCase() }),
+  void it("G9: the previous block hash is zero", async () => {
+    const probe = {
+      name: "probe8",
+      creationCode: PROBE_CODE,
+      constructorArgs: encodeAbiParameters([{ type: "uint256" }], [8n]),
+    };
+    const spec: RunSpec = {
+      ...nativeSpec,
+      contracts: [probe],
+      setup: [],
+      scope: [probe.name],
+      assets: { native: false, erc20: [probe.name] },
+    };
+    const result = await runPoc(
+      spec,
+      poc(step("attacker", probe.name, encodeFunctionData({ abi: probeAbi, functionName: "record" }))),
+    );
+    assert.ok(result.trace.every((s) => s.ok), "BLOCKHASH does not fail");
+    assert.equal(outcome(result, probe.name).attackerGain, 0n);
+  });
+});
+
+void describe("runPoc v3: every step starts like an EIP-2929 transaction", () => {
+  const gasOf = async (...steps: PocStep[]) => (await runPoc(nativeSpec, poc(...steps))).trace.at(-1)?.gasUsed;
+
+  void it("starts with the active precompiles warm", async () => {
+    // initcode: STATICCALL(gas, 0x02, 0, 0, 0, 0)
+    assert.equal(await gasOf(step("attacker", CREATE_TARGET, "0x600060006000600060025afa5000")), 179n);
+    assert.equal(await gasOf(step("attacker", `0x${"00".repeat(19)}02`, "0x")), 60n);
+  });
+
+  void it("starts with the Osaka-only p256verify precompile warm", async () => {
+    assert.equal(await gasOf(step("attacker", CREATE_TARGET, "0x60006000600060006101005afa5000")), 7019n);
+  });
+
+  void it("starts with the coinbase warm", async () => {
+    // initcode: BALANCE(0x00)
+    assert.equal(await gasOf(step("attacker", CREATE_TARGET, "0x6000315000")), 105n);
+  });
+
+  void it("starts with the call target warm", async () => {
+    const drainerArgs = encodeAbiParameters([{ type: "address" }], [vaultAddress]);
+    const result = await runPoc(
+      nativeSpec,
+      poc(
+        step("attacker", CREATE_TARGET, `${DRAINER_CODE}${drainerArgs.slice(2)}` as Hex),
+        step("attacker", pocContractAddress(ATTACKER, 0), encodeFunctionData({ abi: drainerAbi, functionName: "attack" }), parseEther("1")),
+      ),
+    );
+    assert.equal(result.trace.at(-1)?.gasUsed, 144543n);
+  });
+});
+
+void describe("runPoc v3: refusals", () => {
+  void it("refuses a PoC step signed by any account other than the attacker", async () => {
+    await assert.rejects(
+      () => runPoc(nativeSpec, poc(step("honest", "vault", vaultWithdraw(parseEther("10"))))),
       PocValidationError,
     );
+  });
+
+  void it("refuses a spec whose contract deployment reverts", async () => {
+    const bad: RunSpec = { ...nativeSpec, contracts: [{ name: "vault", creationCode: "0xfe", constructorArgs: "0x" }] };
+    await assert.rejects(() => runPoc(bad, poc(step("attacker", "vault", "0x"))), PocValidationError);
+  });
+
+  void it("refuses an asset whose balanceOf does not return exactly 32 bytes", async () => {
+    const makeInitCode = (runtimeHex: string): Hex => {
+      const pushLen = (runtimeHex.length / 2).toString(16).padStart(2, "0");
+      return `0x60${pushLen}80600b5f395ff3${runtimeHex}` as Hex;
+    };
+    for (const runtime of ["5f5ff3", "5f5f52601f5ff3", "5f5f525f60205260405ff3"]) {
+      const bad: RunSpec = {
+        ...nativeSpec,
+        contracts: [...nativeSpec.contracts, { name: "odd", creationCode: makeInitCode(runtime), constructorArgs: "0x" }],
+        assets: { native: false, erc20: ["odd"] },
+      };
+      await assert.rejects(() => runPoc(bad, poc(step("attacker", "vault", "0x"))), PocValidationError);
+    }
+  });
+});
+
+void describe("parsePoc & buildPoc (v3)", () => {
+  const names = { callers: ["attacker"], contracts: ["vault"] };
+  const ok = { caller: "attacker", to: "vault", data: "0x", value: "0" };
+  const refuses = (input: unknown, expectedSpecHash?: Hex) => {
+    assert.throws(() => parsePoc(input, names, expectedSpecHash), PocValidationError);
+  };
+
+  void it("accepts calls by name, by address, and deployments", () => {
+    const parsed = parsePoc(
+      {
+        specHash: SPEC_HASH,
+        steps: [ok, { ...ok, to: `0x${"ab".repeat(20)}` }, { ...ok, to: "new", data: "0x6000" }],
+      },
+      names,
+      SPEC_HASH,
+    );
+    assert.equal(parsed.steps.length, 3);
+  });
+
+  void it("refuses missing, uppercase or mismatched specHash", () => {
+    refuses({ steps: [ok] });
+    refuses({ specHash: SPEC_HASH.toUpperCase(), steps: [ok] });
+    refuses({ specHash: `0x${"11".repeat(32)}`, steps: [ok] }, SPEC_HASH);
+  });
+
+  void it("refuses bad steps", () => {
+    refuses({ specHash: SPEC_HASH, steps: Array.from({ length: MAX_STEPS + 1 }, () => ok) });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, caller: "honest" }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: "unknown" }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: `0x${"AB".repeat(20)}` }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ caller: "attacker", data: "0x", value: "0" }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, extra: 1 }] });
+    refuses({ specHash: SPEC_HASH, steps: [ok], owner: "x" });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, value: "-1" }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, data: "0x0" }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, data: `0x${"00".repeat(8 * 1024 + 1)}` }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: "new", data: "0x" }] });
+    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: "new", data: `0x${"00".repeat(24 * 1024 + 1)}` }] });
+  });
+
+  void it("builds canonical PoC v3 bytes and the sha256 deliverable", () => {
+    const built = buildPoc(SPEC_HASH, [{ caller: "attacker", to: "vault", data: "0xd0e30db0", value: 10n }]);
+    assert.equal(built.deliverable, sha256(built.pocBytes).toLowerCase());
+    assert.deepEqual(parsePoc(JSON.parse(built.pocJson) as unknown, names, SPEC_HASH), built.poc);
+  });
+});
+
+void describe("parseSpec & buildSpec (v3)", () => {
+  const json = (spec: RunSpec) => JSON.parse(buildSpec(spec).specJson) as Record<string, unknown>;
+
+  void it("round-trips a multi-contract spec and hashes its canonical bytes", () => {
+    const built = buildSpec(tokenSpecFull);
+    assert.equal(built.specHash, keccak256(built.specBytes).toLowerCase());
+    const parsed = parseSpecJson(built.specJson);
+    assert.deepEqual(buildSpec(parsed).specJson, built.specJson);
+    assert.deepEqual(parsed.scope, ["tvault"]);
+    assert.deepEqual(parsed.assets, { native: false, erc20: ["usdc"] });
+  });
+
+  void it("refuses specs that break the schema", () => {
+    const base = json(tokenSpecFull);
+    const refuses = (patch: Record<string, unknown>) => {
+      assert.throws(() => parseSpec({ ...base, ...patch }), PocValidationError, JSON.stringify(patch).slice(0, 80));
+    };
+    refuses({ version: "2" });
+    refuses({ extra: true });
+    refuses({ clientSuiAddress: CLIENT_SUI.toUpperCase() });
+    refuses({ clientSuiAddress: `0x${"00".repeat(32)}` });
+    refuses({ contracts: [] });
+    refuses({ contracts: [{ name: "new", creationCode: TOKEN_CODE, constructorArgs: "0x" }] });
+    refuses({
+      contracts: [
+        { name: "usdc", creationCode: TOKEN_CODE, constructorArgs: "0x" },
+        { name: "usdc", creationCode: TOKEN_CODE, constructorArgs: "0x" },
+      ],
+    });
+    refuses({ scope: [] });
+    refuses({ scope: ["missing"] });
+    refuses({ assets: { native: false, erc20: [] } });
+    refuses({ assets: { native: false, erc20: ["missing"] } });
+    refuses({ attacker: "nobody" });
+    refuses({ setup: [{ caller: "honest", to: "new", data: "0x6000", value: "0" }] });
+    refuses({ accounts: { usdc: { address: HONEST, balance: "0" } } });
+    refuses({
+      accounts: { a: { address: HONEST, balance: "0" }, b: { address: HONEST, balance: "0" } },
+    });
   });
 
   void it("formats and parses canonical BountyPool descriptions", () => {
-    const desc = formatDescription(7n, TEST_SPEC_HASH);
-    assert.equal(desc, `blindpoc pool 7 spec ${TEST_SPEC_HASH}`);
-    assert.deepEqual(parseDescription(desc), { poolId: 7n, specHash: TEST_SPEC_HASH });
-    assert.throws(
-      () => parseDescription(`blindpoc pool 07 spec ${TEST_SPEC_HASH}`),
-      PocValidationError,
-    );
-    assert.throws(
-      () => parseDescription(`blindpoc pool 7 spec ${TEST_SPEC_HASH.toUpperCase()}`),
-      PocValidationError,
-    );
+    const desc = formatDescription(7n, SPEC_HASH);
+    assert.equal(desc, `blindpoc pool 7 spec ${SPEC_HASH}`);
+    assert.deepEqual(parseDescription(desc), { poolId: 7n, specHash: SPEC_HASH });
+    assert.throws(() => parseDescription(`blindpoc pool 07 spec ${SPEC_HASH}`), PocValidationError);
   });
 });

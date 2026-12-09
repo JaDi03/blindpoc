@@ -1,32 +1,53 @@
 import { Common, Hardfork, Mainnet } from "@ethereumjs/common";
-import { createEVM } from "@ethereumjs/evm";
+import { createEVM, type EVMRunCallOpts } from "@ethereumjs/evm";
 import { SimpleStateManager } from "@ethereumjs/statemanager";
-import { createAccount, createAddressFromString, type Address } from "@ethereumjs/util";
+import { createAccount, createAddressFromString, createZeroAddress, type Address } from "@ethereumjs/util";
 import {
   bytesToHex,
+  concatHex,
   decodeFunctionResult,
   encodeFunctionData,
   hexToBytes,
-  isAddress,
-  keccak256,
-  sha256,
-  stringToBytes,
+  numberToHex,
+  pad,
   type Hex,
 } from "viem";
+import { CREATE_TARGET, PocValidationError, parsePoc, type Poc, type PocStep } from "./poc-format.ts";
+import {
+  BLOCK_BASE_FEE,
+  BLOCK_BLOB_BASE_FEE,
+  BLOCK_CHAIN_ID,
+  BLOCK_COINBASE,
+  BLOCK_GAS_LIMIT,
+  BLOCK_NUMBER,
+  BLOCK_PREV_RANDAO,
+  BLOCK_TIMESTAMP,
+  NATIVE_ASSET,
+  STEP_GAS_LIMIT,
+  checkSpec,
+  pocContractAddress,
+  specContractAddresses,
+  type AssetOutcome,
+  type RunResult,
+  type RunSpec,
+  type StepTrace,
+} from "./spec-format.ts";
 
-export const MAX_STEPS = 16;
-export const MAX_SETUP_STEPS = 64;
-export const MAX_ACCOUNTS = 64;
-export const STEP_GAS_LIMIT = 5_000_000n;
-export const MAX_DATA_BYTES = 8 * 1024;
-export const MAX_SPEC_BYTES = 256 * 1024;
-export const MAX_DESCRIPTION_BYTES = 256;
-
-const MAX_UINT256 = (1n << 256n) - 1n;
-const HEX_DATA = /^0x(?:[0-9a-fA-F]{2})*$/;
-const HEX_32_LOWER = /^0x[0-9a-f]{64}$/;
-const DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
-const ACCOUNT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+export {
+  CREATE_TARGET,
+  MAX_CREATE_DATA_BYTES,
+  MAX_DATA_BYTES,
+  MAX_POC_BYTES,
+  MAX_STEPS,
+  PocValidationError,
+  buildPoc,
+  parsePoc,
+  type BuiltPoc,
+  type Poc,
+  type PocStep,
+  type StepNames,
+} from "./poc-format.ts";
+export * from "./spec-format.ts";
 
 const balanceOfAbi = [
   {
@@ -38,397 +59,67 @@ const balanceOfAbi = [
   },
 ] as const;
 
-export interface PocStep {
-  readonly caller: string;
-  readonly data: Hex;
-  readonly value: bigint;
+const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+
+function lowerAddress(value: string): Hex {
+  return value.toLowerCase() as Hex;
 }
 
-export interface Poc {
-  readonly specHash: Hex;
-  readonly steps: readonly PocStep[];
-}
+type Evm = Awaited<ReturnType<typeof createEVM>>;
 
-export interface BuiltPoc {
-  readonly poc: Poc;
-  readonly pocJson: string;
-  readonly pocBytes: Uint8Array;
-  readonly deliverable: Hex;
-}
-
-/** Fixed setup of one bounty: target code, known accounts and the steps run before the PoC. */
-export interface RunSpec {
-  readonly targetCreationCode: Hex;
-  readonly deployer: Hex;
-  readonly accounts: Readonly<Record<string, { readonly address: Hex; readonly balance: bigint }>>;
-  readonly setup: readonly PocStep[];
-  readonly attacker: string;
-  readonly clientSuiAddress: Hex;
-}
-
-export interface BuiltSpec {
-  readonly spec: RunSpec;
-  readonly specJson: string;
-  readonly specBytes: Uint8Array;
-  readonly specHash: Hex;
-}
-
-export interface StepTrace {
-  readonly index: number;
-  readonly phase: "setup" | "poc";
-  readonly caller: string;
-  readonly ok: boolean;
-  readonly gasUsed: bigint;
-}
-
-export interface RunResult {
-  /** True when the target's balance no longer covers the sum of its users' balances. */
-  readonly broken: boolean;
-  readonly targetBalance: bigint;
-  readonly totalClaims: bigint;
-  readonly attackerProfit: bigint;
-  readonly trace: readonly StepTrace[];
-}
-
-export class PocValidationError extends Error {
-  override readonly name = "PocValidationError";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseDecimalUint256(value: unknown, label: string): bigint {
-  if (typeof value !== "string" || !DECIMAL.test(value)) {
-    throw new PocValidationError(`${label} must be a decimal string`);
-  }
-  const parsed = BigInt(value);
-  if (parsed > MAX_UINT256) {
-    throw new PocValidationError(`${label} overflows uint256`);
-  }
-  return parsed;
-}
-
-function parseStep(raw: unknown, i: number, knownCallers: readonly string[]): PocStep {
-  const at = `step ${String(i)}`;
-  if (!isRecord(raw)) throw new PocValidationError(`${at} must be an object`);
-  const extra = Object.keys(raw).filter((k) => k !== "caller" && k !== "data" && k !== "value");
-  if (extra.length > 0) throw new PocValidationError(`${at} has unknown fields`);
-  const { caller, data, value } = raw;
-  if (typeof caller !== "string" || !knownCallers.includes(caller)) {
-    throw new PocValidationError(`${at} caller is not allowed`);
-  }
-  if (typeof data !== "string" || !HEX_DATA.test(data) || (data.length - 2) / 2 > MAX_DATA_BYTES) {
-    throw new PocValidationError(`${at} data must be hex up to ${String(MAX_DATA_BYTES)} bytes`);
-  }
-  return { caller, data: data as Hex, value: parseDecimalUint256(value, `${at} value`) };
-}
-
-function assertLowerHex32(value: unknown, label: string): Hex {
-  if (typeof value !== "string" || !HEX_32_LOWER.test(value)) {
-    throw new PocValidationError(`${label} must be 0x plus 64 lowercase hex chars`);
-  }
-  return value as Hex;
-}
-
-/**
- * Parses untrusted PoC v2.1 JSON into a specHash-bound step sequence, or throws PocValidationError.
- * When `expectedSpecHash` is provided, its match is verified before reading `steps` or `knownCallers`.
- */
-export function parsePoc(
-  input: unknown,
-  knownCallers: readonly string[],
-  expectedSpecHash?: Hex,
-): Poc {
-  if (!isRecord(input)) throw new PocValidationError("poc must be an object");
-  const keys = Object.keys(input);
-  if (keys.length !== 2 || !("specHash" in input) || !("steps" in input)) {
-    throw new PocValidationError("poc accepts only the fields specHash and steps");
-  }
-  const specHash = assertLowerHex32(input.specHash, "poc specHash");
-  if (expectedSpecHash !== undefined) {
-    const normalizedExpected = assertLowerHex32(expectedSpecHash, "expected specHash");
-    if (specHash !== normalizedExpected) {
-      throw new PocValidationError("PoC specHash does not match description specHash");
-    }
-  }
-  const steps = input.steps;
-  if (!Array.isArray(steps)) throw new PocValidationError("steps must be an array");
-  if (steps.length === 0 || steps.length > MAX_STEPS) {
-    throw new PocValidationError(`steps must have 1 to ${String(MAX_STEPS)} items`);
-  }
-  return {
-    specHash,
-    steps: steps.map((raw: unknown, i) => parseStep(raw, i, knownCallers)),
-  };
-}
-
-/** Builds a canonical PoC v2.1 JSON payload and its sha256 deliverable commitment. */
-export function buildPoc(specHash: Hex, steps: readonly PocStep[]): BuiltPoc {
-  const validSpecHash = assertLowerHex32(specHash, "poc specHash");
-  if (steps.length === 0 || steps.length > MAX_STEPS) {
-    throw new PocValidationError(`steps must have 1 to ${String(MAX_STEPS)} items`);
-  }
-  const serializedSteps = steps.map((step, i) => {
-    const at = `step ${String(i)}`;
-    if (!ACCOUNT_NAME.test(step.caller)) {
-      throw new PocValidationError(`${at} caller is invalid`);
-    }
-    if (!HEX_DATA.test(step.data) || (step.data.length - 2) / 2 > MAX_DATA_BYTES) {
-      throw new PocValidationError(`${at} data must be hex up to ${String(MAX_DATA_BYTES)} bytes`);
-    }
-    if (step.value < 0n || step.value > MAX_UINT256) {
-      throw new PocValidationError(`${at} value out of uint256 range`);
-    }
-    return {
-      caller: step.caller,
-      data: step.data,
-      value: step.value.toString(),
-    };
-  });
-
-  const pocJson = JSON.stringify({ specHash: validSpecHash, steps: serializedSteps });
-  const pocBytes = stringToBytes(pocJson);
-  const deliverable = sha256(pocBytes).toLowerCase() as Hex;
-  return {
-    poc: {
-      specHash: validSpecHash,
-      steps: steps.map((s) => ({ caller: s.caller, data: s.data, value: s.value })),
-    },
-    pocJson,
-    pocBytes,
-    deliverable,
-  };
-}
-
-function checkSpec(spec: RunSpec): void {
-  if (
-    !HEX_DATA.test(spec.targetCreationCode) ||
-    spec.targetCreationCode.length <= 2 ||
-    (spec.targetCreationCode.length - 2) / 2 > MAX_SPEC_BYTES
-  ) {
-    throw new PocValidationError("target creation code must be non-empty hex");
-  }
-  if (!isAddress(spec.deployer, { strict: false })) throw new PocValidationError("bad deployer");
-  const accountEntries = Object.entries(spec.accounts);
-  if (accountEntries.length === 0 || accountEntries.length > MAX_ACCOUNTS) {
-    throw new PocValidationError(`accounts must have 1 to ${String(MAX_ACCOUNTS)} entries`);
-  }
-  for (const [name, account] of accountEntries) {
-    if (!ACCOUNT_NAME.test(name) || !isAddress(account.address, { strict: false })) {
-      throw new PocValidationError(`bad account ${name}`);
-    }
-    if (account.balance < 0n || account.balance > MAX_UINT256) {
-      throw new PocValidationError(`bad account ${name} balance`);
-    }
-  }
-  if (spec.setup.length > MAX_SETUP_STEPS) {
-    throw new PocValidationError(`setup cannot exceed ${String(MAX_SETUP_STEPS)} steps`);
-  }
-  const names = Object.keys(spec.accounts);
-  for (const [i, step] of spec.setup.entries()) {
-    if (!names.includes(step.caller)) {
-      throw new PocValidationError(`setup step ${String(i)} caller is not allowed`);
-    }
-    if (!HEX_DATA.test(step.data) || (step.data.length - 2) / 2 > MAX_DATA_BYTES) {
-      throw new PocValidationError(`setup step ${String(i)} data exceeds cap`);
-    }
-    if (step.value < 0n || step.value > MAX_UINT256) {
-      throw new PocValidationError(`setup step ${String(i)} value out of uint256 range`);
-    }
-  }
-  if (!(spec.attacker in spec.accounts)) throw new PocValidationError("attacker is not an account");
-  assertLowerHex32(spec.clientSuiAddress, "clientSuiAddress");
-}
-
-/** Parses an untrusted RunSpec v2.2 object, requiring `clientSuiAddress` and strict schemas. */
-export function parseSpec(input: unknown): RunSpec {
-  if (!isRecord(input)) throw new PocValidationError("spec must be an object");
-  const allowedKeys = new Set([
-    "targetCreationCode",
-    "deployer",
-    "accounts",
-    "setup",
-    "attacker",
-    "clientSuiAddress",
-  ]);
-  for (const key of Object.keys(input)) {
-    if (!allowedKeys.has(key)) {
-      throw new PocValidationError(`spec has unknown field ${key}`);
-    }
-  }
-  if (typeof input.targetCreationCode !== "string") {
-    throw new PocValidationError("target creation code must be non-empty hex");
-  }
-  if (typeof input.deployer !== "string" || !isAddress(input.deployer, { strict: false })) {
-    throw new PocValidationError("bad deployer");
-  }
-  if (!isRecord(input.accounts)) {
-    throw new PocValidationError("accounts must be an object");
-  }
-  const rawAccounts = Object.entries(input.accounts);
-  if (rawAccounts.length === 0 || rawAccounts.length > MAX_ACCOUNTS) {
-    throw new PocValidationError(`accounts must have 1 to ${String(MAX_ACCOUNTS)} entries`);
-  }
-  const accounts: Record<string, { readonly address: Hex; readonly balance: bigint }> = {};
-  for (const [name, rawAccount] of rawAccounts) {
-    if (!ACCOUNT_NAME.test(name) || !isRecord(rawAccount)) {
-      throw new PocValidationError(`bad account ${name}`);
-    }
-    for (const key of Object.keys(rawAccount)) {
-      if (key !== "address" && key !== "balance") {
-        throw new PocValidationError(`bad account ${name}`);
-      }
-    }
-    if (typeof rawAccount.address !== "string" || !isAddress(rawAccount.address, { strict: false })) {
-      throw new PocValidationError(`bad account ${name}`);
-    }
-    accounts[name] = {
-      address: rawAccount.address,
-      balance: parseDecimalUint256(rawAccount.balance, `account ${name} balance`),
-    };
-  }
-  if (!Array.isArray(input.setup)) {
-    throw new PocValidationError("setup must be an array");
-  }
-  if (input.setup.length > MAX_SETUP_STEPS) {
-    throw new PocValidationError(`setup cannot exceed ${String(MAX_SETUP_STEPS)} steps`);
-  }
-  const knownCallers = Object.keys(accounts);
-  const setup = input.setup.map((raw: unknown, i) => parseStep(raw, i, knownCallers));
-  if (typeof input.attacker !== "string" || !(input.attacker in accounts)) {
-    throw new PocValidationError("attacker is not an account");
-  }
-  const clientSuiAddress = assertLowerHex32(input.clientSuiAddress, "clientSuiAddress");
-
-  const spec: RunSpec = {
-    targetCreationCode: input.targetCreationCode as Hex,
-    deployer: input.deployer,
-    accounts,
-    setup,
-    attacker: input.attacker,
-    clientSuiAddress,
-  };
-  checkSpec(spec);
-  return spec;
-}
-
-/** Parses raw RunSpec v2.2 JSON string or UTF-8 bytes with a strict 256 KiB size cap. */
-export function parseSpecJson(raw: string | Uint8Array): RunSpec {
-  const bytes = typeof raw === "string" ? stringToBytes(raw) : raw;
-  if (bytes.byteLength > MAX_SPEC_BYTES) {
-    throw new PocValidationError(`spec exceeds maximum of ${String(MAX_SPEC_BYTES)} bytes`);
-  }
-  let parsed: unknown;
-  try {
-    const text = typeof raw === "string" ? raw : new TextDecoder("utf-8", { fatal: true }).decode(raw);
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    throw new PocValidationError("spec must be valid JSON");
-  }
-  return parseSpec(parsed);
-}
-
-/** Serializes a RunSpec v2.2 with fixed key order and computes its keccak256 specHash. */
-export function buildSpec(spec: RunSpec): BuiltSpec {
-  checkSpec(spec);
-  const serializedAccounts = Object.fromEntries(
-    Object.entries(spec.accounts).map(([name, acc]) => [
-      name,
-      { address: acc.address, balance: acc.balance.toString() },
-    ]),
-  );
-  const serializedSetup = spec.setup.map((step) => ({
-    caller: step.caller,
-    data: step.data,
-    value: step.value.toString(),
-  }));
-  const specJson = JSON.stringify(
-    {
-      targetCreationCode: spec.targetCreationCode,
-      deployer: spec.deployer,
-      accounts: serializedAccounts,
-      setup: serializedSetup,
-      attacker: spec.attacker,
-      clientSuiAddress: spec.clientSuiAddress,
-    },
-    null,
-    2,
-  ).concat("\n");
-  const specBytes = stringToBytes(specJson);
-  if (specBytes.byteLength > MAX_SPEC_BYTES) {
-    throw new PocValidationError(`spec exceeds maximum of ${String(MAX_SPEC_BYTES)} bytes`);
-  }
-  const specHash = keccak256(specBytes).toLowerCase() as Hex;
-  return {
-    spec,
-    specJson,
-    specBytes,
-    specHash,
-  };
-}
-
-/** Formats the canonical BountyPool job description string. */
-export function formatDescription(poolId: bigint, specHash: Hex): string {
-  if (poolId < 0n) throw new PocValidationError("poolId must be non-negative");
-  const validSpecHash = assertLowerHex32(specHash, "specHash");
-  const description = `blindpoc pool ${poolId.toString()} spec ${validSpecHash}`;
-  if (stringToBytes(description).byteLength > MAX_DESCRIPTION_BYTES) {
-    throw new PocValidationError("description exceeds maximum length");
-  }
-  return description;
-}
-
-/** Parses `poolId` and `specHash` from the canonical BountyPool job description string. */
-export function parseDescription(description: string): { poolId: bigint; specHash: Hex } {
-  if (stringToBytes(description).byteLength > MAX_DESCRIPTION_BYTES) {
-    throw new PocValidationError("description exceeds maximum length");
-  }
-  const prefix = "blindpoc pool ";
-  if (!description.startsWith(prefix)) {
-    throw new PocValidationError("description must start with 'blindpoc pool '");
-  }
-  const rest = description.slice(prefix.length);
-  const sep = " spec ";
-  const sepIndex = rest.indexOf(sep);
-  if (sepIndex === -1) {
-    throw new PocValidationError("description must contain ' spec '");
-  }
-  const poolIdStr = rest.slice(0, sepIndex);
-  const specPart = rest.slice(sepIndex + sep.length);
-  if (!DECIMAL.test(poolIdStr)) {
-    throw new PocValidationError("description poolId must be canonical decimal");
-  }
-  const specHash = assertLowerHex32(specPart, "description specHash");
-  return { poolId: BigInt(poolIdStr), specHash };
-}
+const FIXED_BLOCK: NonNullable<EVMRunCallOpts["block"]> = {
+  header: {
+    number: BLOCK_NUMBER,
+    coinbase: createAddressFromString(BLOCK_COINBASE),
+    timestamp: BLOCK_TIMESTAMP,
+    difficulty: 0n,
+    prevRandao: hexToBytes(pad(numberToHex(BLOCK_PREV_RANDAO), { size: 32 })),
+    gasLimit: BLOCK_GAS_LIMIT,
+    baseFeePerGas: BLOCK_BASE_FEE,
+    slotNumber: 0n,
+    getBlobGasPrice: () => BLOCK_BLOB_BASE_FEE,
+  },
+};
 
 async function resetTxContext(
-  evm: Awaited<ReturnType<typeof createEVM>>,
+  evm: Evm,
   stateManager: SimpleStateManager,
-  warmCaller?: Address,
+  warm: readonly Address[] = [],
 ): Promise<void> {
-  // Isolate each step as a fresh transaction for EIP-2929 warm lists and EIP-2200 original slots.
+  // Each step is a fresh transaction: EIP-2929 starts it with the sender, the call target, the
+  // active precompiles and the coinbase (EIP-3651) warm, and EIP-2200 original slots are reset.
   await evm.journal.cleanup();
   stateManager.originalStorageCache.clear();
-  if (warmCaller !== undefined) {
-    evm.journal.addWarmedAddress(warmCaller.bytes);
+  for (const address of [...warm, createZeroAddress()]) evm.journal.addWarmedAddress(address.bytes);
+  for (const precompile of evm.precompiles.keys()) {
+    evm.journal.addWarmedAddress(createAddressFromString(`0x${precompile}`).bytes);
   }
 }
 
+async function setNonce(evm: Evm, address: Address, nonce: bigint): Promise<void> {
+  const account = (await evm.stateManager.getAccount(address)) ?? createAccount({});
+  account.nonce = nonce;
+  await evm.stateManager.putAccount(address, account);
+}
+
+async function nativeBalance(evm: Evm, address: Hex): Promise<bigint> {
+  return (await evm.stateManager.getAccount(createAddressFromString(address)))?.balance ?? 0n;
+}
+
 /**
- * Runs the PoC against a fresh in-memory copy of the target and reports whether the rule
- * "target balance >= sum of user balances" still holds. Same inputs give the same result.
+ * Runs the PoC against a fresh in-memory copy of the spec's contracts and reports, per listed
+ * asset, what the scope lost and what the attacker gained. Same inputs give the same result.
  */
 export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
   checkSpec(spec);
-  const names = Object.keys(spec.accounts);
+  const attackerAccount = spec.accounts[spec.attacker];
+  if (attackerAccount === undefined) throw new PocValidationError("attacker is not an account");
   const parsed = parsePoc(
     {
       specHash: poc.specHash,
-      steps: poc.steps.map((s) => ({ caller: s.caller, data: s.data, value: s.value.toString() })),
+      steps: poc.steps.map((s) => ({ caller: s.caller, to: s.to, data: s.data, value: s.value.toString() })),
     },
-    names,
+    { callers: [spec.attacker], contracts: spec.contracts.map((c) => c.name) },
   );
 
   const stateManager = new SimpleStateManager();
@@ -436,6 +127,7 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
     common: new Common({ chain: Mainnet, hardfork: Hardfork.Osaka }),
     stateManager,
   });
+  if (evm.common.chainId() !== BLOCK_CHAIN_ID) throw new PocValidationError("unexpected chain id");
   const addressOf = new Map<string, Address>();
   for (const [name, account] of Object.entries(spec.accounts)) {
     const address = createAddressFromString(account.address);
@@ -445,79 +137,129 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
   const deployer = createAddressFromString(spec.deployer);
   await evm.stateManager.putAccount(deployer, createAccount({}));
 
-  await resetTxContext(evm, stateManager, deployer);
-  const deployed = await evm.runCall({
-    caller: deployer,
-    data: hexToBytes(spec.targetCreationCode),
-    gasLimit: STEP_GAS_LIMIT,
-  });
-  const target = deployed.createdAddress;
-  if (target === undefined || deployed.execResult.exceptionError !== undefined) {
-    throw new PocValidationError("target deployment failed");
+  const contractAddress = specContractAddresses(spec);
+  for (const [i, contract] of spec.contracts.entries()) {
+    await setNonce(evm, deployer, BigInt(i));
+    await resetTxContext(evm, stateManager, [deployer]);
+    const deployed = await evm.runCall({
+      caller: deployer,
+      data: hexToBytes(concatHex([contract.creationCode, contract.constructorArgs])),
+      block: FIXED_BLOCK,
+      gasLimit: STEP_GAS_LIMIT,
+    });
+    await resetTxContext(evm, stateManager);
+    const created = deployed.createdAddress?.toString().toLowerCase();
+    if (deployed.execResult.exceptionError !== undefined || created !== contractAddress[contract.name]) {
+      throw new PocValidationError(`contract ${contract.name} deployment failed`);
+    }
   }
-  await resetTxContext(evm, stateManager);
 
+  const targetOf = (to: string): Hex => contractAddress[to] ?? (to as Hex);
   const trace: StepTrace[] = [];
+  const pocContracts: Hex[] = [];
   const runStep = async (step: PocStep, index: number, phase: StepTrace["phase"]) => {
     const caller = addressOf.get(step.caller);
     if (caller === undefined) throw new PocValidationError(`unknown caller ${step.caller}`);
-    await resetTxContext(evm, stateManager, caller);
+    const creates = step.to === CREATE_TARGET;
+    if (creates) await setNonce(evm, caller, BigInt(pocContracts.length));
+    const to = creates ? undefined : createAddressFromString(targetOf(step.to));
+    await resetTxContext(evm, stateManager, to === undefined ? [caller] : [caller, to]);
     const res = await evm.runCall({
       caller,
-      to: target,
+      ...(to === undefined ? {} : { to }),
       data: hexToBytes(step.data),
       value: step.value,
+      block: FIXED_BLOCK,
       gasLimit: STEP_GAS_LIMIT,
     });
     await resetTxContext(evm, stateManager);
-    trace.push({
-      index,
-      phase,
-      caller: step.caller,
-      ok: res.execResult.exceptionError === undefined,
-      gasUsed: res.execResult.executionGasUsed,
-    });
+    const ok = res.execResult.exceptionError === undefined;
+    if (creates) {
+      const expected = pocContractAddress(lowerAddress(caller.toString()), pocContracts.length);
+      // the address slot is used even when the deployment fails, so later addresses stay fixed
+      pocContracts.push(expected);
+      if (ok && res.createdAddress?.toString().toLowerCase() !== expected) {
+        throw new PocValidationError(`step ${String(index)} deployed at an unexpected address`);
+      }
+    }
+    trace.push({ index, phase, caller: step.caller, ok, gasUsed: res.execResult.executionGasUsed });
   };
 
-  for (const [i, step] of spec.setup.entries()) await runStep(step, i, "setup");
-  const attackerAddress = addressOf.get(spec.attacker);
-  if (attackerAddress === undefined) throw new PocValidationError("attacker is not an account");
-  const attackerBefore = (await evm.stateManager.getAccount(attackerAddress))?.balance ?? 0n;
-  for (const [i, step] of parsed.steps.entries()) await runStep(step, i, "poc");
-
-  let totalClaims = 0n;
-  for (const address of addressOf.values()) {
-    await resetTxContext(evm, stateManager, deployer);
+  // balanceOf runs as a call whose state changes are thrown away, so measuring never alters the run
+  const tokenBalance = async (token: Hex, holder: Hex): Promise<bigint> => {
+    await evm.journal.checkpoint();
+    const to = createAddressFromString(token);
+    await resetTxContext(evm, stateManager, [deployer, to]);
     const res = await evm.runCall({
       caller: deployer,
-      to: target,
-      data: hexToBytes(
-        encodeFunctionData({
-          abi: balanceOfAbi,
-          functionName: "balanceOf",
-          args: [address.toString()],
-        }),
-      ),
+      to,
+      data: hexToBytes(encodeFunctionData({ abi: balanceOfAbi, functionName: "balanceOf", args: [holder] })),
+      block: FIXED_BLOCK,
       gasLimit: STEP_GAS_LIMIT,
     });
+    await evm.journal.revert();
     await resetTxContext(evm, stateManager);
     if (res.execResult.exceptionError !== undefined || res.execResult.returnValue.length !== 32) {
-      throw new PocValidationError("target has no working balanceOf");
+      throw new PocValidationError("asset has no working balanceOf");
     }
-    totalClaims += decodeFunctionResult({
+    return decodeFunctionResult({
       abi: balanceOfAbi,
       functionName: "balanceOf",
       data: bytesToHex(res.execResult.returnValue),
     });
+  };
+
+  const assetNames = [...(spec.assets.native ? [NATIVE_ASSET] : []), ...spec.assets.erc20];
+  const balanceOf = (asset: string, holder: Hex): Promise<bigint> => {
+    if (asset === NATIVE_ASSET) return nativeBalance(evm, holder);
+    const token = contractAddress[asset];
+    if (token === undefined) throw new PocValidationError(`asset ${asset} is unknown`);
+    return tokenBalance(token, holder);
+  };
+  const scopeAddresses = spec.scope.map((name) => {
+    const address = contractAddress[name];
+    if (address === undefined) throw new PocValidationError(`scope contract ${name} is unknown`);
+    return address;
+  });
+  const attackerAddress = lowerAddress(attackerAccount.address);
+  const sum = async (asset: string, holders: readonly Hex[]): Promise<bigint> => {
+    let total = 0n;
+    for (const holder of holders) total += await balanceOf(asset, holder);
+    return total;
+  };
+
+  const origin = new Map<string, bigint>();
+  for (const asset of assetNames) origin.set(asset, await balanceOf(asset, attackerAddress));
+
+  for (const [i, step] of spec.setup.entries()) await runStep(step, i, "setup");
+
+  const before = new Map<string, { scope: bigint; attacker: bigint }>();
+  for (const asset of assetNames) {
+    before.set(asset, {
+      scope: await sum(asset, scopeAddresses),
+      attacker: await balanceOf(asset, attackerAddress),
+    });
   }
-  const targetBalance = (await evm.stateManager.getAccount(target))?.balance ?? 0n;
-  const attackerAfter = (await evm.stateManager.getAccount(attackerAddress))?.balance ?? 0n;
+
+  for (const [i, step] of parsed.steps.entries()) await runStep(step, i, "poc");
+
+  const assets: AssetOutcome[] = [];
+  for (const asset of assetNames) {
+    const start = before.get(asset);
+    const first = origin.get(asset);
+    if (start === undefined || first === undefined) throw new PocValidationError(`asset ${asset} was not measured`);
+    const scopeAfter = await sum(asset, scopeAddresses);
+    const attackerAfter = await sum(asset, [attackerAddress, ...pocContracts]);
+    assets.push({
+      asset,
+      scopeLoss: start.scope - scopeAfter,
+      attackerGain: min(attackerAfter - first, attackerAfter - start.attacker),
+    });
+  }
 
   return {
-    broken: totalClaims > targetBalance,
-    targetBalance,
-    totalClaims,
-    attackerProfit: attackerAfter - attackerBefore,
+    broken: assets.every((a) => a.attackerGain >= 0n) && assets.some((a) => a.scopeLoss > 0n && a.attackerGain > 0n),
+    assets,
     trace,
   };
 }

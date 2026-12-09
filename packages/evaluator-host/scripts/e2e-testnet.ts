@@ -23,6 +23,7 @@ import {
   createBountyPool,
   decryptPaidPoc,
   loadEnvironmentConfig,
+  parseSpecJson,
   publishSpec,
   submitWhitehatPoc,
   verifyEnclaveIdentity,
@@ -54,6 +55,7 @@ const WALRUS_EPOCHS = 5;
 const UPLOAD_RELAY_MAX_TIP_MIST = 10_000_000;
 
 interface E2eState {
+  demo?: DemoName;
   poolId?: string;
   specHash?: Hex;
   specBlobId?: string;
@@ -65,11 +67,25 @@ interface E2eState {
   evidence: Record<string, unknown>;
 }
 
+interface ParitySuite {
+  name: string;
+  specJson: string;
+  cases: { name: string; poc: { steps: { caller: string; to: string; data: Hex; value: string }[] } }[];
+}
+
 interface ParityFixtures {
-  spec: Omit<RunSpec, "accounts" | "clientSuiAddress"> & {
-    accounts: Record<string, { address: Hex; balance: string }>;
-  };
-  cases: { name: string; poc: { steps: { caller: string; data: Hex; value: string }[] } }[];
+  suites: ParitySuite[];
+}
+
+// each demo: the parity suite it runs, and its harmless and its winning PoC
+const DEMOS = {
+  native: { suite: "native_vault", fake: "fake_poc", real: "attacker_contract" },
+  token: { suite: "token_vault", fake: "sweep_to_other", real: "sweep_to_attacker" },
+} as const;
+type DemoName = keyof typeof DEMOS;
+
+function isDemoName(value: string | undefined): value is DemoName {
+  return value === "native" || value === "token";
 }
 
 function parseEnvFile(text: string): Record<string, string> {
@@ -125,10 +141,16 @@ async function fixtures(): Promise<ParityFixtures> {
   return JSON.parse(text) as ParityFixtures;
 }
 
-function stepsOf(fx: ParityFixtures, name: string): PocStep[] {
-  const found = fx.cases.find((c) => c.name === name);
+function suiteOf(fx: ParityFixtures, demo: DemoName): ParitySuite {
+  const found = fx.suites.find((s) => s.name === DEMOS[demo].suite);
+  if (found === undefined) throw new Error(`fixture suite ${DEMOS[demo].suite} not found`);
+  return found;
+}
+
+function stepsOf(fx: ParityFixtures, demo: DemoName, name: string): PocStep[] {
+  const found = suiteOf(fx, demo).cases.find((c) => c.name === name);
   if (found === undefined) throw new Error(`fixture case ${name} not found`);
-  return found.poc.steps.map((s) => ({ caller: s.caller, data: s.data, value: BigInt(s.value) }));
+  return found.poc.steps.map((s) => ({ caller: s.caller, to: s.to, data: s.data, value: BigInt(s.value) }));
 }
 
 function log(event: string, data: Record<string, unknown>): void {
@@ -149,15 +171,11 @@ async function main(): Promise<void> {
   const state = await loadState();
 
   if (step === "setup") {
+    const demo = arg ?? "native";
+    if (!isDemoName(demo)) throw new Error("usage: setup [native|token]");
     const fx = await fixtures();
     const clientSui = suiSigner(env, "SUI_CLIENT_SECRET_KEY").toSuiAddress() as Hex;
-    const spec: RunSpec = {
-      ...fx.spec,
-      accounts: Object.fromEntries(
-        Object.entries(fx.spec.accounts).map(([k, v]) => [k, { address: v.address, balance: BigInt(v.balance) }]),
-      ),
-      clientSuiAddress: clientSui,
-    };
+    const spec: RunSpec = { ...parseSpecJson(suiteOf(fx, demo).specJson), clientSuiAddress: clientSui };
     // the spec is public, so any funded Sui account can store it on Walrus
     const uploader = suiSigner(env, "SUI_EVALUATOR_SECRET_KEY");
     const writer = DefaultWalrusWriteAdapter.fromConfig(walrusConfig, uploader);
@@ -175,6 +193,7 @@ async function main(): Promise<void> {
       evaluationFee: POOL.evaluationFee,
       feeBudget: POOL.feeBudget,
     });
+    state.demo = demo;
     state.poolId = pool.poolId.toString();
     state.specHash = published.specHash;
     state.specBlobId = published.blobId;
@@ -201,7 +220,7 @@ async function main(): Promise<void> {
       enclaveIdentityConfig: config.enclaveIdentity,
       poolId: BigInt(state.poolId),
       specHash: state.specHash,
-      steps: stepsOf(fx, arg === "real" ? "real_exploit" : "fake_poc"),
+      steps: stepsOf(fx, state.demo ?? "native", DEMOS[state.demo ?? "native"][arg]),
       uploadOptions: { epochs: WALRUS_EPOCHS, deletable: false },
     });
 
@@ -322,7 +341,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  throw new Error("usage: e2e-testnet.ts setup | submit fake|real | junk <jobId> | decrypt <jobId> | wait <jobId> | claim");
+  throw new Error("usage: e2e-testnet.ts setup [native|token] | submit fake|real | junk <jobId> | decrypt <jobId> | wait <jobId> | claim");
 }
 
 void main().catch((err: unknown) => {

@@ -44,13 +44,15 @@ const ENCLAVE_SUI = "0xa0b4b373ba5916d65bcf9aa172bdc90088062fa4347eedf8ce02b7557
 const BLOB_ID = "6v3wQZcfMsjYtCR7JpcdRfnW6QRplFVdCRcEGAUdhkw";
 
 const BASE_SPEC: RunSpec = {
-  targetCreationCode: "0x6080604052",
   deployer: "0x00000000000000000000000000000000000000d0",
+  contracts: [{ name: "target", creationCode: "0x6080604052", constructorArgs: "0x" }],
   accounts: {
     attacker: { address: "0x2000000000000000000000000000000000000002", balance: 10n },
   },
   setup: [],
   attacker: "attacker",
+  scope: ["target"],
+  assets: { native: true, erc20: [] },
   clientSuiAddress: CLIENT_SUI,
 };
 
@@ -396,7 +398,7 @@ void describe("owner and whitehat clients", () => {
           enclaveIdentityConfig: ID_CONFIG,
           poolId: 1n,
           specHash,
-          steps: [{ caller: "attacker", data: "0xd0e30db0", value: 1n }],
+          steps: [{ caller: "attacker", to: "target", data: "0xd0e30db0", value: 1n }],
           uploadOptions: { epochs: 1, deletable: true },
         }),
       EnclaveIdentityError,
@@ -411,7 +413,7 @@ void describe("owner and whitehat clients", () => {
       enclaveIdentityConfig: ID_CONFIG,
       poolId: 1n,
       specHash,
-      steps: [{ caller: "attacker", data: "0xd0e30db0", value: 1n }],
+      steps: [{ caller: "attacker", to: "target", data: "0xd0e30db0", value: 1n }],
       uploadOptions: { epochs: 1, deletable: true },
       createSealClient: () => {
         clientCreations += 1;

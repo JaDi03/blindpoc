@@ -33,9 +33,7 @@ async function makeSigned(opts: { pass?: boolean; signerKey?: Hex } = {}) {
     enclaveEvmAddress: enclave,
     result: {
       broken: pass,
-      targetBalance: 0n,
-      totalClaims: 2n,
-      attackerProfit: pass ? 5n : 0n,
+      assets: [{ asset: "native", scopeLoss: pass ? 5n : 0n, attackerGain: pass ? 5n : 0n }],
       trace: [{ index: 0, phase: "poc", caller: "caller-not-public", ok: true, gasUsed: 21000n }],
     },
   });
@@ -82,9 +80,7 @@ void describe("public verdict artifact", () => {
       "specHash",
       "deliverable",
       "pass",
-      "targetBalance",
-      "totalClaims",
-      "attackerProfit",
+      "assets",
       "trace",
       "enclaveEvmAddress",
     ]);
@@ -113,7 +109,7 @@ void describe("public verdict artifact", () => {
     const { artifact, settledKey } = await makeSigned();
     const edited: VerdictArtifact = {
       ...artifact,
-      verdictJson: artifact.verdictJson.replace('"attackerProfit":"5"', '"attackerProfit":"9"'),
+      verdictJson: artifact.verdictJson.replace('"attackerGain":"5"', '"attackerGain":"9"'),
     };
     await assert.rejects(verifyVerdictArtifact(serializeVerdictArtifact(edited), expectedFor(settledKey)), VerdictArtifactError);
     await assert.rejects(
