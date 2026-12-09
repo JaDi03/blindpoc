@@ -32,6 +32,9 @@ const TOKEN_CODE = creationCode("MockUSDC.sol/MockUSDC.json");
 const TOKEN_VAULT_CODE = creationCode("TokenVault.sol/TokenVault.json");
 const DRAINER_CODE = creationCode("VaultDrainer.sol/VaultDrainer.json");
 const METERED_CODE = creationCode("MeteredToken.sol/MeteredToken.json");
+const SWAP_CODE = creationCode("FairSwap.sol/FairSwap.json");
+const LOAN_CODE = creationCode("CollateralLoan.sol/CollateralLoan.json");
+const PROBE_CODE = creationCode("BlockProbe.sol/BlockProbe.json");
 
 const vaultAbi = parseAbi([
   "function deposit() payable",
@@ -46,6 +49,8 @@ const tokenAbi = parseAbi([
 const tokenVaultAbi = parseAbi(["function deposit(uint256 amount)", "function sweep(address to)"]);
 const drainerAbi = parseAbi(["function attack() payable"]);
 const meteredAbi = parseAbi(["function mint(address to, uint256 amount)"]);
+const poolAbi = parseAbi(["function swap(uint256 amount)", "function borrow(uint256 amount)"]);
+const probeAbi = parseAbi(["function record()"]);
 const addressArg = (address) => encodeAbiParameters([{ type: "address" }], [address]);
 
 const DEPLOYER = "0x00000000000000000000000000000000000000d0";
@@ -109,6 +114,55 @@ const meteredSpec = {
   contracts: [...nativeSpec.contracts, { name: "metered", creationCode: METERED_CODE, constructorArgs: "0x" }],
   setup: [...nativeSpec.setup, step("honest", "metered", call(meteredAbi, "mint", [ATTACKER, 5n]))],
   assets: { native: true, erc20: ["metered"] },
+};
+
+// Pools: the scope holds 1000 of token B, the attacker holds 100 of token A (G4, G5).
+const poolSuite = (name, code, fn) => {
+  const two = (n) => ({ name: n, creationCode: TOKEN_CODE, constructorArgs: "0x" });
+  const base = [two("tokena"), two("tokenb")];
+  const addrs = specContractAddresses({ deployer: DEPLOYER, contracts: base });
+  const contracts = [
+    ...base,
+    { name: "pool", creationCode: code, constructorArgs: encodeAbiParameters([{ type: "address" }, { type: "address" }], [addrs.tokena, addrs.tokenb]) },
+  ];
+  const pool = specContractAddresses({ deployer: DEPLOYER, contracts }).pool;
+  return {
+    name,
+    spec: {
+      deployer: DEPLOYER,
+      contracts,
+      accounts: ACCOUNTS,
+      setup: [
+        step("honest", "tokenb", call(tokenAbi, "mint", [pool, 1000n])),
+        step("attacker", "tokena", call(tokenAbi, "mint", [ATTACKER, 100n])),
+        step("attacker", "tokena", call(tokenAbi, "approve", [pool, 100n])),
+      ],
+      attacker: "attacker",
+      scope: ["pool"],
+      assets: { native: false, erc20: ["tokena", "tokenb"] },
+      clientSuiAddress: CLIENT_SUI,
+    },
+    cases: [{ name: `${fn}_one_to_one`, steps: [step("attacker", "pool", call(poolAbi, fn, [100n]))] }],
+  };
+};
+
+// One probe contract per block opcode; the PoC records each one and the result reports the value.
+const probes = Array.from({ length: 8 }, (_, i) => ({
+  name: `probe${String(i)}`,
+  creationCode: PROBE_CODE,
+  constructorArgs: encodeAbiParameters([{ type: "uint256" }], [BigInt(i)]),
+}));
+// a spec holds at most 8 contracts, so the previous block hash gets its own probe
+const hashProbe = {
+  name: "probe8",
+  creationCode: PROBE_CODE,
+  constructorArgs: encodeAbiParameters([{ type: "uint256" }], [8n]),
+};
+
+// Setup gives the attacker a stake in the vault: measuring starts before it (G1, G2, G3).
+const stakedSpec = {
+  ...nativeSpec,
+  setup: [...nativeSpec.setup, vaultCall("deposit", [], parseEther("1"))],
 };
 
 const suites = [
@@ -179,12 +233,53 @@ const suites = [
     cases: [
       { name: "sweep_to_attacker", steps: [step("attacker", "tvault", call(tokenVaultAbi, "sweep", [ATTACKER]))] },
       { name: "sweep_to_other", steps: [step("attacker", "tvault", call(tokenVaultAbi, "sweep", [OTHER]))] },
+      { name: "leaves_setup_tokens_alone", steps: [step("attacker", "usdc", call(tokenAbi, "approve", [HONEST, 1n]))] },
       { name: "gives_away_setup_tokens", steps: [step("attacker", "usdc", call(tokenAbi, "transfer", [OTHER, 50n]))] },
       {
         name: "calls_by_address",
         steps: [step("attacker", tokenVaultAddress, call(tokenVaultAbi, "sweep", [ATTACKER]))],
       },
     ],
+  },
+  {
+    name: "native_vault_staked",
+    spec: stakedSpec,
+    cases: [
+      { name: "withdraw_own_stake", steps: [vaultCall("withdraw", [parseEther("1")])] },
+      {
+        name: "double_withdraw_exploit",
+        steps: [vaultCall("transfer", [ATTACKER, parseEther("1")]), vaultCall("withdraw", [parseEther("2")])],
+      },
+    ],
+  },
+  poolSuite("swap_pool", SWAP_CODE, "swap"),
+  poolSuite("loan_pool", LOAN_CODE, "borrow"),
+  {
+    name: "block_probe",
+    spec: {
+      ...nativeSpec,
+      contracts: probes,
+      setup: [],
+      scope: ["probe0"],
+      assets: { native: false, erc20: probes.map((p) => p.name) },
+    },
+    cases: [
+      {
+        name: "reads_fixed_block",
+        steps: probes.map((p) => step("attacker", p.name, call(probeAbi, "record"))),
+      },
+    ],
+  },
+  {
+    name: "block_hash_probe",
+    spec: {
+      ...nativeSpec,
+      contracts: [hashProbe],
+      setup: [],
+      scope: [hashProbe.name],
+      assets: { native: false, erc20: [hashProbe.name] },
+    },
+    cases: [{ name: "reads_previous_block_hash", steps: [step("attacker", hashProbe.name, call(probeAbi, "record"))] }],
   },
   {
     name: "metered_asset",
