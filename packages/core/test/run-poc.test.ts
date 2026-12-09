@@ -11,6 +11,13 @@ import {
   type Hex,
 } from "viem";
 import {
+  BLOCK_BASE_FEE,
+  BLOCK_BLOB_BASE_FEE,
+  BLOCK_CHAIN_ID,
+  BLOCK_GAS_LIMIT,
+  BLOCK_NUMBER,
+  BLOCK_PREV_RANDAO,
+  BLOCK_TIMESTAMP,
   CREATE_TARGET,
   MAX_STEPS,
   NATIVE_ASSET,
@@ -45,6 +52,9 @@ const TOKEN_CODE = creationCode("MockUSDC.sol/MockUSDC.json");
 const TOKEN_VAULT_CODE = creationCode("TokenVault.sol/TokenVault.json");
 const DRAINER_CODE = creationCode("VaultDrainer.sol/VaultDrainer.json");
 const METERED_CODE = creationCode("MeteredToken.sol/MeteredToken.json");
+const SWAP_CODE = creationCode("FairSwap.sol/FairSwap.json");
+const LOAN_CODE = creationCode("CollateralLoan.sol/CollateralLoan.json");
+const PROBE_CODE = creationCode("BlockProbe.sol/BlockProbe.json");
 
 const vaultAbi = parseAbi([
   "function deposit() payable",
@@ -234,6 +244,152 @@ void describe("runPoc v3: exploit rule", () => {
     const a = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
     const b = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
     assert.deepEqual(a, b);
+  });
+});
+
+const swapAbi = parseAbi(["function swap(uint256 amount)", "function borrow(uint256 amount)"]);
+const probeAbi = parseAbi(["function record()"]);
+const approve = (spender: Hex, amount: bigint): Hex =>
+  encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [spender, amount] });
+const mint = (to: Hex, amount: bigint): Hex =>
+  encodeFunctionData({ abi: tokenAbi, functionName: "mint", args: [to, amount] });
+
+void describe("runPoc v3: exploit rule measures from before setup", () => {
+  /** Two tokens and a pool holding 1000 of token B; `fn` picks the pool contract's entry point. */
+  const poolSpec = (code: Hex, setup: (pool: Hex, a: Hex, b: Hex) => PocStep[]): RunSpec => {
+    const two = (name: string): RunSpec["contracts"][number] => ({ name, creationCode: TOKEN_CODE, constructorArgs: "0x" });
+    const base = [two("tokena"), two("tokenb")];
+    const a = addressOf({ deployer: DEPLOYER, contracts: base }, "tokena");
+    const b = addressOf({ deployer: DEPLOYER, contracts: base }, "tokenb");
+    const contracts = [
+      ...base,
+      { name: "pool", creationCode: code, constructorArgs: encodeAbiParameters([{ type: "address" }, { type: "address" }], [a, b]) },
+    ];
+    const pool = addressOf({ deployer: DEPLOYER, contracts }, "pool");
+    return {
+      deployer: DEPLOYER,
+      contracts,
+      accounts: ACCOUNTS,
+      setup: setup(pool, a, b),
+      attacker: "attacker",
+      scope: ["pool"],
+      assets: { native: false, erc20: ["tokena", "tokenb"] },
+      clientSuiAddress: CLIENT_SUI,
+    };
+  };
+  const poolSetup = (pool: Hex): PocStep[] => [
+    step("honest", "tokenb", mint(pool, 1000n)),
+    step("attacker", "tokena", mint(ATTACKER, 100n)),
+    step("attacker", "tokena", approve(pool, 100n)),
+  ];
+
+  void it("G1: depositing in setup and withdrawing the same in the PoC is not broken", async () => {
+    const spec: RunSpec = {
+      ...nativeSpec,
+      setup: [...nativeSpec.setup, step("attacker", "vault", deposit, parseEther("1"))],
+    };
+    const result = await runPoc(spec, poc(step("attacker", "vault", vaultWithdraw(parseEther("1")))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, NATIVE_ASSET).attackerGain, 0n);
+  });
+
+  void it("G2: depositing 1 in setup and taking 2 out is broken with a gain of 1", async () => {
+    const spec: RunSpec = {
+      ...nativeSpec,
+      setup: [...nativeSpec.setup, step("attacker", "vault", deposit, parseEther("1"))],
+    };
+    const result = await runPoc(
+      spec,
+      poc(
+        step("attacker", "vault", vaultTransfer(ATTACKER, parseEther("1"))),
+        step("attacker", "vault", vaultWithdraw(parseEther("2"))),
+      ),
+    );
+    assert.equal(result.broken, true);
+    assert.equal(outcome(result, NATIVE_ASSET).attackerGain, parseEther("1"));
+  });
+
+  void it("G3: tokens handed to the attacker in setup and left alone are not a gain", async () => {
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "usdc", approve(HONEST, 1n))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "usdc").attackerGain, 0n);
+  });
+
+  void it("G4: a fair swap is not broken", async () => {
+    const spec = poolSpec(SWAP_CODE, poolSetup);
+    const result = await runPoc(spec, poc(step("attacker", "pool", encodeFunctionData({ abi: swapAbi, functionName: "swap", args: [100n] }))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "tokenb").scopeLoss, 100n);
+    assert.equal(outcome(result, "tokenb").attackerGain, 100n);
+    assert.equal(outcome(result, "tokena").attackerGain, -100n);
+  });
+
+  void it("G5: a loan backed by collateral is not broken", async () => {
+    const spec = poolSpec(LOAN_CODE, poolSetup);
+    const result = await runPoc(spec, poc(step("attacker", "pool", encodeFunctionData({ abi: swapAbi, functionName: "borrow", args: [100n] }))));
+    assert.equal(result.broken, false);
+    assert.equal(outcome(result, "tokena").attackerGain, -100n);
+  });
+
+  void it("G6: a free drain of an ERC-20 is still broken", async () => {
+    const sweep = encodeFunctionData({ abi: tokenVaultAbi, functionName: "sweep", args: [ATTACKER] });
+    const result = await runPoc(tokenSpecFull, poc(step("attacker", "tvault", sweep)));
+    assert.equal(result.broken, true);
+    assert.equal(outcome(result, "usdc").attackerGain, 1_000_000n);
+  });
+});
+
+void describe("runPoc v3: fixed block environment", () => {
+  void it("G7: contracts read the fixed block values", async () => {
+    const probes = Array.from({ length: 8 }, (_, i) => ({
+      name: `probe${String(i)}`,
+      creationCode: PROBE_CODE,
+      constructorArgs: encodeAbiParameters([{ type: "uint256" }], [BigInt(i)]),
+    }));
+    const spec: RunSpec = {
+      ...nativeSpec,
+      contracts: probes,
+      setup: [],
+      scope: ["probe0"],
+      assets: { native: false, erc20: probes.map((p) => p.name) },
+    };
+    const result = await runPoc(
+      spec,
+      poc(...probes.map((p) => step("attacker", p.name, encodeFunctionData({ abi: probeAbi, functionName: "record" })))),
+    );
+    assert.ok(result.trace.every((s) => s.ok), "no block opcode fails");
+    const read = probes.map((p) => outcome(result, p.name).attackerGain);
+    assert.deepEqual(read, [
+      BLOCK_TIMESTAMP,
+      BLOCK_NUMBER,
+      BLOCK_GAS_LIMIT,
+      BLOCK_BASE_FEE,
+      BLOCK_BLOB_BASE_FEE,
+      BLOCK_PREV_RANDAO,
+      0n,
+      BLOCK_CHAIN_ID,
+    ]);
+  });
+
+  void it("G9: the previous block hash is zero", async () => {
+    const probe = {
+      name: "probe8",
+      creationCode: PROBE_CODE,
+      constructorArgs: encodeAbiParameters([{ type: "uint256" }], [8n]),
+    };
+    const spec: RunSpec = {
+      ...nativeSpec,
+      contracts: [probe],
+      setup: [],
+      scope: [probe.name],
+      assets: { native: false, erc20: [probe.name] },
+    };
+    const result = await runPoc(
+      spec,
+      poc(step("attacker", probe.name, encodeFunctionData({ abi: probeAbi, functionName: "record" }))),
+    );
+    assert.ok(result.trace.every((s) => s.ok), "BLOCKHASH does not fail");
+    assert.equal(outcome(result, probe.name).attackerGain, 0n);
   });
 });
 

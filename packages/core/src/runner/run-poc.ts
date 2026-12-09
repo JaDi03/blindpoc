@@ -1,5 +1,5 @@
 import { Common, Hardfork, Mainnet } from "@ethereumjs/common";
-import { createEVM } from "@ethereumjs/evm";
+import { createEVM, type EVMRunCallOpts } from "@ethereumjs/evm";
 import { SimpleStateManager } from "@ethereumjs/statemanager";
 import { createAccount, createAddressFromString, createZeroAddress, type Address } from "@ethereumjs/util";
 import {
@@ -8,10 +8,20 @@ import {
   decodeFunctionResult,
   encodeFunctionData,
   hexToBytes,
+  numberToHex,
+  pad,
   type Hex,
 } from "viem";
 import { CREATE_TARGET, PocValidationError, parsePoc, type Poc, type PocStep } from "./poc-format.ts";
 import {
+  BLOCK_BASE_FEE,
+  BLOCK_BLOB_BASE_FEE,
+  BLOCK_CHAIN_ID,
+  BLOCK_COINBASE,
+  BLOCK_GAS_LIMIT,
+  BLOCK_NUMBER,
+  BLOCK_PREV_RANDAO,
+  BLOCK_TIMESTAMP,
   NATIVE_ASSET,
   STEP_GAS_LIMIT,
   checkSpec,
@@ -49,11 +59,27 @@ const balanceOfAbi = [
   },
 ] as const;
 
+const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+
 function lowerAddress(value: string): Hex {
   return value.toLowerCase() as Hex;
 }
 
 type Evm = Awaited<ReturnType<typeof createEVM>>;
+
+const FIXED_BLOCK: NonNullable<EVMRunCallOpts["block"]> = {
+  header: {
+    number: BLOCK_NUMBER,
+    coinbase: createAddressFromString(BLOCK_COINBASE),
+    timestamp: BLOCK_TIMESTAMP,
+    difficulty: 0n,
+    prevRandao: hexToBytes(pad(numberToHex(BLOCK_PREV_RANDAO), { size: 32 })),
+    gasLimit: BLOCK_GAS_LIMIT,
+    baseFeePerGas: BLOCK_BASE_FEE,
+    slotNumber: 0n,
+    getBlobGasPrice: () => BLOCK_BLOB_BASE_FEE,
+  },
+};
 
 async function resetTxContext(
   evm: Evm,
@@ -101,6 +127,7 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
     common: new Common({ chain: Mainnet, hardfork: Hardfork.Osaka }),
     stateManager,
   });
+  if (evm.common.chainId() !== BLOCK_CHAIN_ID) throw new PocValidationError("unexpected chain id");
   const addressOf = new Map<string, Address>();
   for (const [name, account] of Object.entries(spec.accounts)) {
     const address = createAddressFromString(account.address);
@@ -117,6 +144,7 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
     const deployed = await evm.runCall({
       caller: deployer,
       data: hexToBytes(concatHex([contract.creationCode, contract.constructorArgs])),
+      block: FIXED_BLOCK,
       gasLimit: STEP_GAS_LIMIT,
     });
     await resetTxContext(evm, stateManager);
@@ -141,6 +169,7 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
       ...(to === undefined ? {} : { to }),
       data: hexToBytes(step.data),
       value: step.value,
+      block: FIXED_BLOCK,
       gasLimit: STEP_GAS_LIMIT,
     });
     await resetTxContext(evm, stateManager);
@@ -165,6 +194,7 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
       caller: deployer,
       to,
       data: hexToBytes(encodeFunctionData({ abi: balanceOfAbi, functionName: "balanceOf", args: [holder] })),
+      block: FIXED_BLOCK,
       gasLimit: STEP_GAS_LIMIT,
     });
     await evm.journal.revert();
@@ -198,6 +228,9 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
     return total;
   };
 
+  const origin = new Map<string, bigint>();
+  for (const asset of assetNames) origin.set(asset, await balanceOf(asset, attackerAddress));
+
   for (const [i, step] of spec.setup.entries()) await runStep(step, i, "setup");
 
   const before = new Map<string, { scope: bigint; attacker: bigint }>();
@@ -213,18 +246,19 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
   const assets: AssetOutcome[] = [];
   for (const asset of assetNames) {
     const start = before.get(asset);
-    if (start === undefined) throw new PocValidationError(`asset ${asset} was not measured`);
+    const first = origin.get(asset);
+    if (start === undefined || first === undefined) throw new PocValidationError(`asset ${asset} was not measured`);
     const scopeAfter = await sum(asset, scopeAddresses);
     const attackerAfter = await sum(asset, [attackerAddress, ...pocContracts]);
     assets.push({
       asset,
       scopeLoss: start.scope - scopeAfter,
-      attackerGain: attackerAfter - start.attacker,
+      attackerGain: min(attackerAfter - first, attackerAfter - start.attacker),
     });
   }
 
   return {
-    broken: assets.some((a) => a.scopeLoss > 0n && a.attackerGain > 0n),
+    broken: assets.every((a) => a.attackerGain >= 0n) && assets.some((a) => a.scopeLoss > 0n && a.attackerGain > 0n),
     assets,
     trace,
   };

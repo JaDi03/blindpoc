@@ -23,6 +23,17 @@ export const MAX_SETUP_STEPS = 64;
 export const MAX_ACCOUNTS = 64;
 export const MAX_ERC20_ASSETS = 8;
 export const STEP_GAS_LIMIT = 5_000_000n;
+/** Fixed block environment of every call a run makes: deploys, setup, PoC steps and balance reads. */
+export const BLOCK_NUMBER = 1n;
+/** 2026-01-01 00:00:00 UTC */
+export const BLOCK_TIMESTAMP = 1_767_225_600n;
+export const BLOCK_GAS_LIMIT = 30_000_000n;
+export const BLOCK_BASE_FEE = 0n;
+/** Blob base fee when the excess blob gas is zero. */
+export const BLOCK_BLOB_BASE_FEE = 1n;
+export const BLOCK_PREV_RANDAO = 0n;
+export const BLOCK_COINBASE: Hex = "0x0000000000000000000000000000000000000000";
+export const BLOCK_CHAIN_ID = 1n;
 export const MAX_SPEC_BYTES = 256 * 1024;
 export const MAX_DESCRIPTION_BYTES = 256;
 /** Asset label of the chain's native balance in results and verdicts. */
@@ -74,17 +85,20 @@ export interface StepTrace {
   readonly gasUsed: bigint;
 }
 
-/** Per-asset change measured from the end of setup to the end of the PoC. */
+/** Per-asset change; the scope is measured around the PoC, the attacker from before setup too. */
 export interface AssetOutcome {
   readonly asset: string;
-  /** What the scope contracts lost; negative when they gained. */
+  /** What the scope contracts lost between the end of setup and the end of the PoC; negative when they gained. */
   readonly scopeLoss: bigint;
-  /** What the attacker and the contracts it deployed gained; negative when they lost. */
+  /**
+   * What the attacker and the contracts it deployed gained: the smaller of the change since before
+   * setup and the change since after setup. Negative when they lost.
+   */
   readonly attackerGain: bigint;
 }
 
 export interface RunResult {
-  /** True when, for some listed asset, the scope lost value and the attacker gained it. */
+  /** True when the attacker lost nothing in any listed asset and, in some asset, the scope lost and the attacker gained. */
   readonly broken: boolean;
   readonly assets: readonly AssetOutcome[];
   readonly trace: readonly StepTrace[];
