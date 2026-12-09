@@ -13,6 +13,7 @@
   "dependencies": {
     "@arcadiasystems/morse-sdk": "0.12.0",
     "@blindpoc/core": "workspace:*",
+    "@mysten/dapp-kit": "1.1.17",
     "@mysten/seal": "1.5.4",
     "@mysten/sui": "2.39.1",
     "@mysten/walrus": "1.2.39",

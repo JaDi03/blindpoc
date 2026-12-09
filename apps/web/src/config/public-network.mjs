@@ -8,10 +8,17 @@ export const PUBLIC_NETWORK = {
     "https://seal-key-server-testnet-2.mystenlabs.com",
   ],
   arcRpcUrl: "https://rpc.testnet.arc.io",
+  // the pool owner's browser reads the encrypted PoC from here
+  walrusAggregatorUrl: "https://aggregator.walrus-testnet.walrus.space",
 };
 
 /** Origins for the CSP `connect-src` directive. */
 export function connectSources() {
-  const urls = [PUBLIC_NETWORK.suiGrpcUrl, PUBLIC_NETWORK.arcRpcUrl, ...PUBLIC_NETWORK.sealKeyServerUrls];
+  const urls = [
+    PUBLIC_NETWORK.suiGrpcUrl,
+    PUBLIC_NETWORK.arcRpcUrl,
+    PUBLIC_NETWORK.walrusAggregatorUrl,
+    ...PUBLIC_NETWORK.sealKeyServerUrls,
+  ];
   return [...new Set(urls.map((url) => url.replace(/:443$/, "").replace(/\/$/, "")))];
 }

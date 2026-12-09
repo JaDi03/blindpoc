@@ -12,9 +12,10 @@ import {
 } from "../../../../../config/network.ts";
 import { jobStateText } from "../../../../../lib/job-state.ts";
 import { cx } from "../../../../../lib/cx.ts";
-import { chainViews } from "../../../../../server/chain/instance.ts";
+import { chainViews, ownerReadSettings } from "../../../../../server/chain/instance.ts";
 import type { ChainRef } from "../../../../../server/chain/arc-index.ts";
 import type { EnclaveView, JobDetail } from "../../../../../server/chain/views.ts";
+import { OwnerRead } from "./OwnerRead.tsx";
 import styles from "./Job.module.css";
 
 export const dynamic = "force-dynamic";
@@ -187,6 +188,19 @@ export default async function JobPage({ params }: JobPageProps) {
           </ol>
         )}
       </section>
+
+      {box?.client != null && box.blobId !== null ? (
+        <section aria-labelledby="owner-read" className={styles.section}>
+          <h2 id="owner-read">Read the paid exploit</h2>
+          <OwnerRead
+            boxId={box.boxId}
+            boxClient={box.client}
+            blobId={box.blobId}
+            deliverable={job.deliverable}
+            settings={ownerReadSettings()}
+          />
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -8,7 +8,6 @@ import {
   toWalrusBlobId,
 } from "@arcadiasystems/morse-sdk";
 import {
-  ExpiredSessionKeyError,
   SealClient,
   SessionKey,
   type KeyServerConfig,
@@ -20,6 +19,7 @@ import { normalizeSuiAddress } from "@mysten/sui/utils";
 import { hexToBytes, sha256, type Hex } from "viem";
 import type { ArcWriteClient, CreatePoolParams, CreatePoolResult } from "../arc/client.ts";
 import { SUI_TESTNET_DEFAULTS, formatWalrusSpecUri } from "../config.ts";
+import { isSealClockSkewError } from "../sui/seal-errors.ts";
 import { buildSpec, type RunSpec } from "../runner/run-poc.ts";
 
 export class OwnerClientError extends Error {
@@ -35,6 +35,8 @@ export interface PublishedSpecResult {
   readonly blobObjectId: string;
   readonly specUri: string;
 }
+
+export { isSealClockSkewError };
 
 export interface DecryptPaidPocParams {
   readonly suiClient: SealCompatibleClient;
@@ -58,33 +60,6 @@ export interface DecryptedPocResult {
   readonly deliverable: Hex;
 }
 
-export function isSealClockSkewError(err: unknown): boolean {
-  const parts: string[] = [];
-  let cur: unknown = err;
-  for (let depth = 0; depth < 4 && cur !== undefined && cur !== null; depth += 1) {
-    if (cur instanceof ExpiredSessionKeyError) {
-      return true;
-    }
-    if (cur instanceof Error) {
-      parts.push(cur.name, cur.message);
-      cur = cur.cause;
-    } else if (typeof cur === "object") {
-      parts.push(JSON.stringify(cur));
-      break;
-    } else {
-      parts.push(typeof cur === "string" ? cur : "");
-      break;
-    }
-  }
-  const combined = parts.join(" ").toLowerCase();
-  return (
-    combined.includes("creation time in the future") ||
-    combined.includes("session key expired") ||
-    combined.includes("session key has expired") ||
-    combined.includes("invalidtimestamp") ||
-    combined.includes("expiredsessionkeyerror")
-  );
-}
 
 /** Validates a Spec v2.2 (with `clientSuiAddress`) and uploads it to Walrus. */
 export async function publishSpec(

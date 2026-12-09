@@ -4,6 +4,8 @@ import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { isValidSuiAddress, normalizeSuiAddress } from "@mysten/sui/utils";
 import { WalrusClient, blobIdFromInt } from "@mysten/walrus";
 import { createPublicClient, defineChain, erc20Abi, http, type Hex } from "viem";
+import { morseConfig } from "@arcadiasystems/morse-sdk";
+import type { OwnerReadSettings } from "../../lib/owner-read.ts";
 import { ArcIndex } from "./arc-index.ts";
 import { isRecord, moveBytes, normalizeMoveType, unwrapMoveOption, walrusBlobIdFromBytes } from "./move-json.ts";
 import { VerdictRecords } from "./verdict-records.ts";
@@ -201,5 +203,15 @@ export function publicArcAddresses(): PublicArcAddresses {
     bountyPoolAddress: arc.bountyPoolAddress,
     escrowAddress: arc.escrowAddress,
     blindEvaluatorAddress: arc.blindEvaluatorAddress,
+  };
+}
+
+/** The public Seal settings the pool owner's browser uses to ask for a key. */
+export function ownerReadSettings(): OwnerReadSettings {
+  const { sui } = loadEnvironmentConfig(process.env);
+  return {
+    pocBoxPackageId: normalizeSuiAddress(sui.pocBoxPackageId),
+    sealKeyServerIds: sui.sealKeyServerIds ?? morseConfig({ network: sui.network }).sealKeyServers.map((server) => server.objectId),
+    sealThreshold: sui.sealThreshold,
   };
 }
