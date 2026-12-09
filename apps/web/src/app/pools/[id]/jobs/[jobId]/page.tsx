@@ -178,6 +178,7 @@ export default async function JobPage({ params }: JobPageProps) {
                     Arc stores only the result and a hash of the verdict. The steps of the exploit are never published.
                   </p>
                   <HashValue value={job.verdict.verdictHash} label="verdict hash" />
+                  <Link href={`/verify?job=${job.jobId}`}>Check the signature and the public record</Link>
                 </>
               ) : (
                 <p className="proseMeasure">The enclave has not signed a verdict for this job yet.</p>

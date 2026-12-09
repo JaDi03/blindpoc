@@ -22,7 +22,7 @@ import {
   type SubmitErrorResponse,
   type SubmitPublicConfig,
 } from "../../lib/submit-protocol.ts";
-import { ARC_CHAIN } from "./wagmi-config.ts";
+import { ARC_CHAIN } from "../../lib/wagmi-config.ts";
 
 const SEAL_NONCE_BYTES = 16;
 const DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;

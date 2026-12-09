@@ -1,6 +1,6 @@
 import { arcTestnet } from "viem/chains";
 import { createConfig, http, injected } from "wagmi";
-import { PUBLIC_NETWORK } from "../../config/public-network.mjs";
+import { PUBLIC_NETWORK } from "../config/public-network.mjs";
 
 export const ARC_CHAIN = arcTestnet;
 

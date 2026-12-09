@@ -1,0 +1,123 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form label {
+  font-weight: 600;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.row input {
+  inline-size: 9rem;
+  min-block-size: 2.75rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+.primary,
+.secondary {
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  padding: var(--space-2) var(--space-4);
+  border: var(--border-strong);
+}
+
+.primary {
+  background-color: var(--color-accent-solid);
+  border-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+}
+
+.primary:hover:not(:disabled) {
+  background-color: var(--color-accent-hover);
+}
+
+.secondary {
+  background-color: var(--color-bg-page);
+}
+
+.primary:disabled,
+.secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background-color: var(--color-bg-surface);
+  max-inline-size: 40rem;
+}
+
+.list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.lines {
+  padding-inline-start: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.muted {
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+
+.done,
+.error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+.done {
+  background-color: var(--color-pass-bg);
+  color: var(--color-pass-fg);
+}
+
+.error {
+  background-color: var(--color-fail-bg);
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.errorText {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+  font-size: 0.875rem;
+}

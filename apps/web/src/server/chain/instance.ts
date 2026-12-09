@@ -1,10 +1,12 @@
 import "server-only";
 import { ArcReadClient, loadEnvironmentConfig, verifyEnclaveIdentity, type ArcPublicClientLike } from "@blindpoc/core";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
-import { normalizeSuiAddress } from "@mysten/sui/utils";
+import { isValidSuiAddress, normalizeSuiAddress } from "@mysten/sui/utils";
+import { WalrusClient, blobIdFromInt } from "@mysten/walrus";
 import { createPublicClient, defineChain, erc20Abi, http, type Hex } from "viem";
 import { ArcIndex } from "./arc-index.ts";
 import { isRecord, moveBytes, normalizeMoveType, unwrapMoveOption, walrusBlobIdFromBytes } from "./move-json.ts";
+import { VerdictRecords } from "./verdict-records.ts";
 import { ChainViews, type BoxState } from "./views.ts";
 
 /** Shortest time between two Arc log scans, shared by every visitor of this server. */
@@ -12,6 +14,10 @@ const INDEX_MIN_REFRESH_MS = 15_000;
 /** Largest spec the web reads; the same cap the runner enforces on a spec (`MAX_SPEC_BYTES`). */
 const SPEC_READ_LIMIT_BYTES = 256 * 1024;
 const BLOB_READ_TIMEOUT_MS = 15_000;
+/** Same cap `verifyVerdictArtifact` enforces on a verdict record. */
+const VERDICT_READ_LIMIT_BYTES = 64 * 1024;
+/** Owned-object pages read per scan; at 50 per page this covers 2,000 published verdicts. */
+const MAX_PUBLISHER_PAGES = 40;
 
 /** Reads a whole response body, or null when it is larger than `limit`. */
 async function readCapped(res: Response, limit: number): Promise<Uint8Array | null> {
@@ -40,9 +46,15 @@ async function readCapped(res: Response, limit: number): Promise<Uint8Array | nu
 
 export class ChainUnavailableError extends Error {}
 
-let views: ChainViews | null = null;
+interface ChainServices {
+  readonly views: ChainViews;
+  /** Null when the server has no verdict publisher address configured. */
+  readonly verdicts: VerdictRecords | null;
+}
 
-function create(): ChainViews {
+let services: ChainServices | null = null;
+
+function create(): ChainServices {
   const env = loadEnvironmentConfig(process.env);
   const startBlock = env.host.arcStartBlock;
   if (startBlock === 0n) {
@@ -74,7 +86,57 @@ function create(): ChainViews {
   const sui = new SuiGrpcClient({ network: env.sui.network, baseUrl: env.sui.grpcUrl });
   const boxType = `${normalizeSuiAddress(env.sui.pocBoxPackageId)}::poc_box::PocBox`;
 
-  return new ChainViews({
+  const fetchBlob = async (blobId: string, limit: number): Promise<Uint8Array | "too-large" | null> => {
+    try {
+      const res = await fetch(`${env.sui.walrusAggregatorUrl}/v1/blobs/${encodeURIComponent(blobId)}`, {
+        signal: AbortSignal.timeout(BLOB_READ_TIMEOUT_MS),
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      return (await readCapped(res, limit)) ?? "too-large";
+    } catch {
+      return null;
+    }
+  };
+
+  const publisherRaw = process.env.VERDICT_PUBLISHER_SUI_ADDRESS?.trim() ?? "";
+  let verdicts: VerdictRecords | null = null;
+  if (publisherRaw !== "") {
+    if (!isValidSuiAddress(publisherRaw)) {
+      throw new ChainUnavailableError("VERDICT_PUBLISHER_SUI_ADDRESS is not a Sui address");
+    }
+    const publisher = normalizeSuiAddress(publisherRaw);
+    const walrus = new WalrusClient({ network: env.sui.network, suiClient: sui });
+    verdicts = new VerdictRecords(
+      {
+        async listPublisherBlobIds() {
+          const blobType = await walrus.getBlobType();
+          const ids: string[] = [];
+          let cursor: string | null = null;
+          for (let page = 0; page < MAX_PUBLISHER_PAGES; page++) {
+            const res: Awaited<ReturnType<typeof sui.listOwnedObjects<{ json: true }>>> = await sui.listOwnedObjects({ owner: publisher, type: blobType, cursor, include: { json: true } });
+            for (const object of res.objects) {
+              const json = object.json;
+              if (isRecord(json) && typeof json.blob_id === "string" && /^\d+$/.test(json.blob_id)) {
+                ids.push(blobIdFromInt(BigInt(json.blob_id)));
+              }
+            }
+            if (!res.hasNextPage) break;
+            cursor = res.cursor;
+          }
+          return ids;
+        },
+        readBlob: (blobId) => fetchBlob(blobId, VERDICT_READ_LIMIT_BYTES),
+      },
+      {
+        chainId: env.arc.chainId,
+        verifyingContract: env.arc.blindEvaluatorAddress,
+        minRefreshMs: INDEX_MIN_REFRESH_MS,
+      },
+    );
+  }
+
+  const views = new ChainViews({
     refreshIndex: () => index.refresh(),
     getPool: (poolId) => arcRead.getPool(poolId),
     getJob: (jobId) => arcRead.getJob(jobId),
@@ -100,25 +162,44 @@ function create(): ChainViews {
       };
     },
     async readBlob(blobId) {
-      try {
-        const res = await fetch(`${env.sui.walrusAggregatorUrl}/v1/blobs/${encodeURIComponent(blobId)}`, {
-          signal: AbortSignal.timeout(BLOB_READ_TIMEOUT_MS),
-          cache: "no-store",
-        });
-        if (!res.ok) return null;
-        return await readCapped(res, SPEC_READ_LIMIT_BYTES);
-      } catch {
-        return null;
-      }
+      const bytes = await fetchBlob(blobId, SPEC_READ_LIMIT_BYTES);
+      return bytes === "too-large" ? null : bytes;
     },
     getUsdcDecimals: () => arcPublic.readContract({ address: env.arc.usdcAddress, abi: erc20Abi, functionName: "decimals" }),
     verifyEnclave: () => verifyEnclaveIdentity(sui, env.enclaveIdentity),
     now: () => Date.now(),
   });
+  return { views, verdicts };
 }
 
 /** The process-wide chain views, built on first use from the server's environment. */
 export function chainViews(): ChainViews {
-  views ??= create();
-  return views;
+  services ??= create();
+  return services.views;
+}
+
+/** The process-wide verdict records, or null when no publisher address is configured. */
+export function verdictRecords(): VerdictRecords | null {
+  services ??= create();
+  return services.verdicts;
+}
+
+/** Contract addresses the browser needs to sign pool actions; all public. */
+export interface PublicArcAddresses {
+  readonly chainId: number;
+  readonly usdcAddress: Hex;
+  readonly bountyPoolAddress: Hex;
+  readonly escrowAddress: Hex;
+  readonly blindEvaluatorAddress: Hex;
+}
+
+export function publicArcAddresses(): PublicArcAddresses {
+  const { arc } = loadEnvironmentConfig(process.env);
+  return {
+    chainId: arc.chainId,
+    usdcAddress: arc.usdcAddress,
+    bountyPoolAddress: arc.bountyPoolAddress,
+    escrowAddress: arc.escrowAddress,
+    blindEvaluatorAddress: arc.blindEvaluatorAddress,
+  };
 }

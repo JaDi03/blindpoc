@@ -5,10 +5,10 @@ export function ChainError({ error }: { error: unknown }) {
   const notConfigured = error instanceof ChainUnavailableError;
   return (
     <section role="alert" className="noticeBox">
-      <h2>{notConfigured ? "Pool data is not set up on this server" : "Arc or Sui could not be reached"}</h2>
+      <h2>{notConfigured ? "Chain data is not set up on this server" : "Arc or Sui could not be reached"}</h2>
       <p className="proseMeasure">
         {notConfigured
-          ? "The server needs the block the bounty contract was deployed in before it can list pools."
+          ? "The server's chain settings are incomplete, so it cannot read pools or verdicts yet."
           : "Nothing shown here is out of date: the page shows no data instead. Reload in a moment."}
       </p>
     </section>

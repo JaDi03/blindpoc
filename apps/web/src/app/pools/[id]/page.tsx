@@ -7,8 +7,9 @@ import { buildArcAddressUrl, buildArcTxUrl, buildWalrusBlobUrl } from "../../../
 import { formatUnixTime, formatUsdc, shortAddress } from "../../../lib/format.ts";
 import { jobStateText } from "../../../lib/job-state.ts";
 import { cx } from "../../../lib/cx.ts";
-import { chainViews } from "../../../server/chain/instance.ts";
+import { chainViews, publicArcAddresses } from "../../../server/chain/instance.ts";
 import type { SpecView } from "../../../server/chain/views.ts";
+import { PoolActions } from "./PoolActions.tsx";
 import styles from "./Pool.module.css";
 
 export const dynamic = "force-dynamic";
@@ -119,6 +120,16 @@ export default async function PoolPage({ params }: PoolPageProps) {
             />
           </dd>
         </dl>
+      </section>
+
+      <section aria-labelledby="manage" className={styles.section}>
+        <h2 id="manage">Fees, withdrawals and settling</h2>
+        <PoolActions
+          poolId={pool.poolId}
+          arc={publicArcAddresses()}
+          decimals={decimals}
+          candidateJobIds={jobs.filter((job) => job.released === null).map((job) => job.jobId)}
+        />
       </section>
 
       <section aria-labelledby="rules" className={styles.section}>

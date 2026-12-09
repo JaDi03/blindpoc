@@ -15,4 +15,4 @@ export {
 } from "./runner/poc-format.ts";
 export * from "./runner/spec-format.ts";
 export { buildPocBoxSealIdWithNonce } from "./sui/poc-box-seal-id.ts";
-export { AGENTIC_ESCROW_ABI, BOUNTY_POOL_ABI, MULTICALL3_FROM_ABI } from "./arc/abis.ts";
+export { AGENTIC_ESCROW_ABI, BLIND_EVALUATOR_ABI, BOUNTY_POOL_ABI, MULTICALL3_FROM_ABI } from "./arc/abis.ts";

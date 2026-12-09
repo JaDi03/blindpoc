@@ -22,7 +22,7 @@ import {
   type StageState,
   type SubmitResult,
 } from "./submit-flow.ts";
-import { wagmiConfig } from "./wagmi-config.ts";
+import { wagmiConfig } from "../../lib/wagmi-config.ts";
 import styles from "./Submit.module.css";
 
 const queryClient = new QueryClient();
