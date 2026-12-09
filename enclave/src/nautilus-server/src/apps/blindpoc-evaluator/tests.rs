@@ -35,11 +35,16 @@ struct ParityTrace {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ParityAsset {
+    asset: String,
+    scope_loss: String,
+    attacker_gain: String,
+}
+
+#[derive(Deserialize)]
 struct ParityExpected {
     broken: bool,
-    target_balance: String,
-    total_claims: String,
-    attacker_profit: String,
+    assets: Vec<ParityAsset>,
     trace: Vec<ParityTrace>,
 }
 
@@ -52,18 +57,61 @@ struct ParityCase {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ParityInvalidCase {
+struct ParitySuite {
     name: String,
-    known_callers: Vec<String>,
+    spec_json: String,
+    spec_hash: String,
+    cases: Vec<ParityCase>,
+}
+
+#[derive(Deserialize)]
+struct ParityNames {
+    callers: Vec<String>,
+    contracts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ParityInvalidPoc {
+    name: String,
+    names: ParityNames,
     poc: Value,
+}
+
+#[derive(Deserialize)]
+struct ParityInvalidSpec {
+    name: String,
+    spec: Value,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ParityFixtures {
-    spec: Value,
-    cases: Vec<ParityCase>,
-    invalid_cases: Vec<ParityInvalidCase>,
+    suites: Vec<ParitySuite>,
+    invalid_pocs: Vec<ParityInvalidPoc>,
+    invalid_specs: Vec<ParityInvalidSpec>,
+}
+
+fn load_fixtures() -> ParityFixtures {
+    serde_json::from_str(PARITY_FIXTURES_JSON).expect("valid parity cases.json")
+}
+
+fn find_case<'a>(fixtures: &'a ParityFixtures, suite: &str, case: &str) -> &'a ParityCase {
+    fixtures
+        .suites
+        .iter()
+        .find(|s| s.name == suite)
+        .unwrap_or_else(|| panic!("suite {suite} fixture"))
+        .cases
+        .iter()
+        .find(|c| c.name == case)
+        .unwrap_or_else(|| panic!("case {case} fixture"))
+}
+
+fn step_names(names: &ParityNames) -> runner::StepNames {
+    runner::StepNames {
+        callers: names.callers.clone(),
+        contracts: names.contracts.clone(),
+    }
 }
 
 fn test_state() -> Arc<AppState> {
@@ -96,91 +144,66 @@ fn recover_eip712_signer(domain_sep: [u8; 32], struct_hash: [u8; 32], sig_hex: &
 
 #[test]
 fn test_parity_with_ts_fixtures() {
-    let fixtures: ParityFixtures =
-        serde_json::from_str(PARITY_FIXTURES_JSON).expect("valid parity cases.json");
-    let spec_bytes = serde_json::to_vec(&fixtures.spec).expect("serialize spec");
-    let spec = runner::parse_spec(&spec_bytes).expect("parse spec");
-    let known_callers: Vec<String> = spec.accounts.keys().cloned().collect();
+    let fixtures = load_fixtures();
+    assert!(!fixtures.suites.is_empty());
 
-    for case in &fixtures.cases {
-        let poc_bytes = serde_json::to_vec(&case.poc).expect("serialize poc");
-        let poc = runner::parse_poc(&poc_bytes, &known_callers)
-            .unwrap_or_else(|e| panic!("case {} parse failed: {e}", case.name));
-        let res = runner::run_poc(&spec, &poc)
-            .unwrap_or_else(|e| panic!("case {} run failed: {e}", case.name));
+    for suite in &fixtures.suites {
+        let spec = runner::parse_spec(suite.spec_json.as_bytes())
+            .unwrap_or_else(|e| panic!("suite {} spec failed to parse: {e}", suite.name));
+        assert_eq!(
+            format!(
+                "0x{}",
+                Hex::encode(eip712::keccak256(suite.spec_json.as_bytes()))
+            ),
+            suite.spec_hash,
+            "suite {} specHash",
+            suite.name
+        );
+        assert!(!suite.cases.is_empty(), "suite {} has no cases", suite.name);
 
-        assert_eq!(
-            res.broken, case.expected.broken,
-            "case {} broken",
-            case.name
-        );
-        assert_eq!(
-            res.target_balance.to_string(),
-            case.expected.target_balance,
-            "case {} targetBalance",
-            case.name
-        );
-        assert_eq!(
-            res.total_claims.to_string(),
-            case.expected.total_claims,
-            "case {} totalClaims",
-            case.name
-        );
-        assert_eq!(
-            res.attacker_profit.to_string(),
-            case.expected.attacker_profit,
-            "case {} attackerProfit",
-            case.name
-        );
-        assert_eq!(
-            res.trace.len(),
-            case.expected.trace.len(),
-            "case {} trace len",
-            case.name
-        );
+        for case in &suite.cases {
+            let label = format!("{}/{}", suite.name, case.name);
+            let poc_bytes = serde_json::to_vec(&case.poc).expect("serialize poc");
+            let poc = runner::parse_poc(&poc_bytes, &spec.poc_names())
+                .unwrap_or_else(|e| panic!("case {label} parse failed: {e}"));
+            let res = runner::run_poc(&spec, &poc)
+                .unwrap_or_else(|e| panic!("case {label} run failed: {e}"));
 
-        // First-touch steps match TS @ethereumjs/evm gasUsed identically, while subsequent steps
-        // follow standard per-transaction Osaka EIP-2929/EIP-2200 gas accounting in revm.
-        let expected_revm_gas: &[u64] = match case.name.as_str() {
-            "fake_poc" => &[23_871, 23_871, 29_766, 13_810],
-            "real_exploit" => &[23_871, 23_871, 7_866, 7_866, 7_866, 7_866, 13_810],
-            "reverted_step" => &[23_871, 2_437],
-            "max_steps" => &[
-                23_871, 7_066, 7_066, 7_066, 7_066, 7_066, 7_066, 7_066, 7_066, 7_066, 7_066,
-                7_066, 7_066, 7_066, 7_066, 7_066, 7_066,
-            ],
-            other => panic!("unexpected parity fixture case: {other}"),
-        };
-        assert_eq!(res.trace.len(), expected_revm_gas.len());
-
-        for (step_idx, ((got, exp), &exp_gas)) in res
-            .trace
-            .iter()
-            .zip(case.expected.trace.iter())
-            .zip(expected_revm_gas.iter())
-            .enumerate()
-        {
-            assert_eq!(got.index, exp.index, "case {} step index", case.name);
+            assert_eq!(res.broken, case.expected.broken, "case {label} broken");
             assert_eq!(
-                got.phase.as_str(),
-                exp.phase,
-                "case {} step phase",
-                case.name
+                res.assets.len(),
+                case.expected.assets.len(),
+                "case {label} asset count"
             );
-            assert_eq!(got.caller, exp.caller, "case {} step caller", case.name);
-            assert_eq!(got.ok, exp.ok, "case {} step ok", case.name);
+            for (got, exp) in res.assets.iter().zip(case.expected.assets.iter()) {
+                assert_eq!(got.asset, exp.asset, "case {label} asset name");
+                assert_eq!(
+                    got.scope_loss.to_string(),
+                    exp.scope_loss,
+                    "case {label} {} scopeLoss",
+                    exp.asset
+                );
+                assert_eq!(
+                    got.attacker_gain.to_string(),
+                    exp.attacker_gain,
+                    "case {label} {} attackerGain",
+                    exp.asset
+                );
+            }
             assert_eq!(
-                got.gas_used, exp_gas,
-                "case {} step {} ({}) revm gasUsed",
-                case.name, exp.index, exp.phase
+                res.trace.len(),
+                case.expected.trace.len(),
+                "case {label} trace len"
             );
-            // First-touch setup 0 and poc 0 match TS gasUsed identically.
-            if step_idx <= 1 {
+            for (got, exp) in res.trace.iter().zip(case.expected.trace.iter()) {
+                assert_eq!(got.index, exp.index, "case {label} step index");
+                assert_eq!(got.phase.as_str(), exp.phase, "case {label} step phase");
+                assert_eq!(got.caller, exp.caller, "case {label} step caller");
+                assert_eq!(got.ok, exp.ok, "case {label} step {} ok", exp.index);
                 assert_eq!(
                     got.gas_used.to_string(),
                     exp.gas_used,
-                    "case {} first-touch step {} ({}) must match TS gasUsed",
-                    case.name,
+                    "case {label} step {} ({}) gasUsed",
                     exp.index,
                     exp.phase
                 );
@@ -188,15 +211,96 @@ fn test_parity_with_ts_fixtures() {
         }
     }
 
-    for invalid in &fixtures.invalid_cases {
+    for invalid in &fixtures.invalid_pocs {
         let poc_bytes = serde_json::to_vec(&invalid.poc).expect("serialize invalid poc");
-        let res = runner::parse_poc(&poc_bytes, &invalid.known_callers);
+        let res = runner::parse_poc(&poc_bytes, &step_names(&invalid.names));
         assert!(
             res.is_err(),
-            "expected invalid case {} to be rejected",
+            "expected invalid poc {} to be rejected",
             invalid.name
         );
     }
+
+    for invalid in &fixtures.invalid_specs {
+        let spec_bytes = serde_json::to_vec(&invalid.spec).expect("serialize invalid spec");
+        let res = runner::parse_spec(&spec_bytes);
+        assert!(
+            res.is_err(),
+            "expected invalid spec {} to be rejected",
+            invalid.name
+        );
+    }
+}
+
+#[test]
+fn test_verdict_json_and_hash_match_core() {
+    // Reference produced by `serializeCanonicalVerdict` in @blindpoc/core for the same result.
+    const CORE_VERDICT_JSON: &str = r#"{"jobId":"7","specHash":"0x1111111111111111111111111111111111111111111111111111111111111111","deliverable":"0x2222222222222222222222222222222222222222222222222222222222222222","pass":true,"assets":[{"asset":"native","scopeLoss":"10000000000000000000","attackerGain":"10000000000000000000"},{"asset":"usdc","scopeLoss":"-5","attackerGain":"0"}],"trace":[{"index":0,"phase":"setup","ok":true,"gasUsed":"23871"},{"index":0,"phase":"poc","ok":false,"gasUsed":"5000000"}],"enclaveEvmAddress":"0xabababababababababababababababababababab"}"#;
+    const CORE_VERDICT_HASH: &str =
+        "0x1497c0df79c81a89036cf9a509a676d372d88e04759d34fdfd9fe3eeaa0fb709";
+
+    let amount = |negative: bool, magnitude: u64| runner::SignedAmount {
+        negative,
+        magnitude: revm::primitives::ruint::aliases::U512::from(magnitude),
+    };
+    let ten_eth = revm::primitives::ruint::aliases::U512::from(10_000_000_000_000_000_000u64);
+    let result = runner::RunResult {
+        broken: true,
+        assets: vec![
+            runner::AssetOutcome {
+                asset: "native".to_string(),
+                scope_loss: runner::SignedAmount {
+                    negative: false,
+                    magnitude: ten_eth,
+                },
+                attacker_gain: runner::SignedAmount {
+                    negative: false,
+                    magnitude: ten_eth,
+                },
+            },
+            runner::AssetOutcome {
+                asset: "usdc".to_string(),
+                scope_loss: amount(true, 5),
+                attacker_gain: amount(false, 0),
+            },
+        ],
+        trace: vec![
+            runner::StepTrace {
+                index: 0,
+                phase: runner::StepPhase::Setup,
+                caller: "honest".to_string(),
+                ok: true,
+                gas_used: 23_871,
+            },
+            runner::StepTrace {
+                index: 0,
+                phase: runner::StepPhase::Poc,
+                caller: "attacker".to_string(),
+                ok: false,
+                gas_used: 5_000_000,
+            },
+        ],
+    };
+    let verdict = PublicVerdict::from_run_result(
+        "7",
+        [0x11; 32],
+        [0x22; 32],
+        "0xABABABABABABABABABABABABABABABABABABABAB".to_string(),
+        &result,
+    );
+    let (json, hash) = verdict::serialize_canonical(&verdict).expect("serializes");
+    assert_eq!(json, CORE_VERDICT_JSON);
+    assert_eq!(format!("0x{}", Hex::encode(hash)), CORE_VERDICT_HASH);
+}
+
+#[test]
+fn test_negative_zero_is_never_printed() {
+    let zero = runner::SignedAmount::diff(
+        revm::primitives::ruint::aliases::U512::ZERO,
+        revm::primitives::ruint::aliases::U512::ZERO,
+    );
+    assert_eq!(zero.to_string(), "0");
+    assert!(!zero.is_positive());
 }
 
 #[test]
@@ -248,18 +352,9 @@ fn test_eip712_vector_matches_interface() {
 
 #[tokio::test]
 async fn test_evaluate_plaintext_and_canonical_verdict() {
-    let fixtures: ParityFixtures =
-        serde_json::from_str(PARITY_FIXTURES_JSON).expect("valid parity cases.json");
-    let real_case = fixtures
-        .cases
-        .iter()
-        .find(|c| c.name == "real_exploit")
-        .expect("real_exploit fixture");
-    let fake_case = fixtures
-        .cases
-        .iter()
-        .find(|c| c.name == "fake_poc")
-        .expect("fake_poc fixture");
+    let fixtures = load_fixtures();
+    let real_case = find_case(&fixtures, "native_vault", "real_exploit");
+    let fake_case = find_case(&fixtures, "native_vault", "fake_poc");
 
     let state = test_state();
     let spec_hash = eip712::keccak256(VAULT_SPEC_JSON.as_bytes());
@@ -287,9 +382,10 @@ async fn test_evaluate_plaintext_and_canonical_verdict() {
     .expect("real exploit evaluation should succeed");
 
     assert!(resp.verdict.pass);
-    assert_eq!(resp.verdict.target_balance, "0");
-    assert_eq!(resp.verdict.total_claims, "15000000000000000000");
-    assert_eq!(resp.verdict.attacker_profit, "10000000000000000000");
+    assert_eq!(resp.verdict.assets.len(), 1);
+    assert_eq!(resp.verdict.assets[0].asset, "native");
+    assert_eq!(resp.verdict.assets[0].scope_loss, "10000000000000000000");
+    assert_eq!(resp.verdict.assets[0].attacker_gain, "10000000000000000000");
     assert_eq!(
         resp.evm_address,
         eip712::evm_address_from_keypair(&state.evm_kp)
@@ -355,7 +451,10 @@ async fn test_evaluate_plaintext_and_canonical_verdict() {
     .await
     .expect("fake poc evaluation should succeed");
     assert!(!fake_resp.verdict.pass);
-    assert_eq!(fake_resp.verdict.attacker_profit, "-500000000000000000");
+    assert_eq!(
+        fake_resp.verdict.assets[0].attacker_gain,
+        "-500000000000000000"
+    );
 
     // 3. Deliverable mismatch -> rejected
     let bad_deliv = "0x0000000000000000000000000000000000000000000000000000000000000001";
@@ -633,50 +732,101 @@ async fn test_seal_session_retry_replaces_same_box() {
 
 #[test]
 fn test_boundary_caps_n_and_n_plus_1() {
-    let callers = vec!["attacker".to_string()];
+    let names = runner::StepNames {
+        callers: vec!["attacker".to_string()],
+        contracts: vec!["vault".to_string()],
+    };
     let spec_hash_hex = "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8";
+    let step = |to: &str, data: &str| serde_json::json!({"caller": "attacker", "to": to, "data": data, "value": "0"});
+    let accepted = |steps: Vec<Value>| {
+        let poc = serde_json::json!({"specHash": spec_hash_hex, "steps": steps});
+        runner::parse_poc(&serde_json::to_vec(&poc).unwrap(), &names).is_ok()
+    };
 
     // N = MAX_STEPS (16), N = MAX_DATA_BYTES (8192) -> accepted
     let max_data = format!("0x{}", "00".repeat(runner::MAX_DATA_BYTES));
-    let max_steps_poc = serde_json::json!({
-        "specHash": spec_hash_hex,
-        "steps": (0..runner::MAX_STEPS)
-            .map(|_| serde_json::json!({"caller": "attacker", "data": max_data, "value": "0"}))
-            .collect::<Vec<_>>()
-    });
-    assert!(runner::parse_poc(&serde_json::to_vec(&max_steps_poc).unwrap(), &callers).is_ok());
+    assert!(accepted(
+        (0..runner::MAX_STEPS)
+            .map(|_| step("vault", &max_data))
+            .collect()
+    ));
 
     // N + 1 steps -> rejected
-    let too_many_steps = serde_json::json!({
-        "specHash": spec_hash_hex,
-        "steps": (0..=runner::MAX_STEPS)
-            .map(|_| serde_json::json!({"caller": "attacker", "data": "0x", "value": "0"}))
-            .collect::<Vec<_>>()
-    });
-    assert!(runner::parse_poc(&serde_json::to_vec(&too_many_steps).unwrap(), &callers).is_err());
+    assert!(!accepted(
+        (0..=runner::MAX_STEPS)
+            .map(|_| step("vault", "0x"))
+            .collect()
+    ));
 
     // N + 1 data bytes -> rejected
     let over_data = format!("0x{}", "00".repeat(runner::MAX_DATA_BYTES + 1));
-    let over_data_poc = serde_json::json!({
-        "specHash": spec_hash_hex,
-        "steps": [{"caller": "attacker", "data": over_data, "value": "0"}]
-    });
-    assert!(runner::parse_poc(&serde_json::to_vec(&over_data_poc).unwrap(), &callers).is_err());
+    assert!(!accepted(vec![step("vault", &over_data)]));
+
+    // Creation code: 24 KiB accepted, 24 KiB + 1 rejected, empty rejected
+    let max_create = format!("0x{}", "00".repeat(runner::MAX_CREATE_DATA_BYTES));
+    assert!(accepted(vec![step("new", &max_create)]));
+    let over_create = format!("0x{}", "00".repeat(runner::MAX_CREATE_DATA_BYTES + 1));
+    assert!(!accepted(vec![step("new", &over_create)]));
+    assert!(!accepted(vec![step("new", "0x")]));
 
     // Spec size cap -> rejected at MAX_SPEC_BYTES + 1
     let oversized_spec = vec![b' '; runner::MAX_SPEC_BYTES + 1];
     assert!(runner::parse_spec(&oversized_spec).is_err());
 }
 
+#[test]
+fn test_spec_count_caps_n_and_n_plus_1() {
+    let fixtures = load_fixtures();
+    let base: Value = serde_json::from_str(
+        &fixtures
+            .suites
+            .iter()
+            .find(|s| s.name == "token_vault")
+            .expect("token_vault suite")
+            .spec_json,
+    )
+    .unwrap();
+    let code = base["contracts"][0]["creationCode"].clone();
+    let with_contracts = |count: usize| {
+        let mut spec = base.clone();
+        spec["contracts"] = Value::Array(
+            (0..count)
+                .map(|i| {
+                    serde_json::json!({
+                        "name": format!("c{i}"),
+                        "creationCode": code,
+                        "constructorArgs": "0x"
+                    })
+                })
+                .collect(),
+        );
+        spec["setup"] = serde_json::json!([]);
+        spec["scope"] = serde_json::json!(["c0"]);
+        spec["assets"] = serde_json::json!({"native": true, "erc20": []});
+        serde_json::to_vec(&spec).unwrap()
+    };
+    assert!(runner::parse_spec(&with_contracts(runner::MAX_CONTRACTS)).is_ok());
+    assert!(runner::parse_spec(&with_contracts(runner::MAX_CONTRACTS + 1)).is_err());
+
+    let with_setup = |count: usize| {
+        let mut spec = base.clone();
+        spec["setup"] = Value::Array(
+            (0..count)
+                .map(|_| {
+                    serde_json::json!({"caller": "honest", "to": "usdc", "data": "0x", "value": "0"})
+                })
+                .collect(),
+        );
+        serde_json::to_vec(&spec).unwrap()
+    };
+    assert!(runner::parse_spec(&with_setup(runner::MAX_SETUP_STEPS)).is_ok());
+    assert!(runner::parse_spec(&with_setup(runner::MAX_SETUP_STEPS + 1)).is_err());
+}
+
 #[tokio::test]
 async fn test_t01_recorder_spec_rejected_without_leak() {
-    let fixtures: ParityFixtures =
-        serde_json::from_str(PARITY_FIXTURES_JSON).expect("valid parity cases.json");
-    let real_case = fixtures
-        .cases
-        .iter()
-        .find(|c| c.name == "real_exploit")
-        .expect("real_exploit fixture");
+    let fixtures = load_fixtures();
+    let real_case = find_case(&fixtures, "native_vault", "real_exploit");
     let poc_bytes = serde_json::to_vec(&real_case.poc).unwrap();
     let deliverable = format!("0x{}", Hex::encode(Sha256::digest(&poc_bytes).digest));
 
@@ -684,8 +834,11 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
     let recorder_code =
         "0x601c600a5f39601c5ff35f3560e01c6370a08231146013575f355f55005b5f545f5260205ff3";
     let recorder_spec_val = serde_json::json!({
-        "targetCreationCode": recorder_code,
+        "version": "3",
         "deployer": "0x00000000000000000000000000000000000000d0",
+        "contracts": [
+            {"name": "recorder", "creationCode": recorder_code, "constructorArgs": "0x"}
+        ],
         "accounts": {
             "attacker": {
                 "address": "0x2000000000000000000000000000000000000002",
@@ -694,6 +847,8 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
         },
         "setup": [],
         "attacker": "attacker",
+        "scope": ["recorder"],
+        "assets": {"native": false, "erc20": ["recorder"]},
         "clientSuiAddress": "0x000000000000000000000000000000000000000000000000000000000000c11e"
     });
     let recorder_spec_json = serde_json::to_string(&recorder_spec_val).unwrap();
@@ -703,11 +858,21 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
 
     // First confirm the recorder spec would leak calldata if executed directly without T-01 check.
     let parsed_recorder_spec = runner::parse_spec(recorder_spec_json.as_bytes()).unwrap();
+    let recorder_poc = serde_json::to_vec(&serde_json::json!({
+        "specHash": format!("0x{}", Hex::encode(recorder_spec_hash)),
+        "steps": [{
+            "caller": "attacker",
+            "to": "recorder",
+            "data": format!("0x{}", "11".repeat(32)),
+            "value": "0"
+        }]
+    }))
+    .unwrap();
     let parsed_poc =
-        runner::parse_poc(&poc_bytes, &["attacker".to_string()]).expect("valid v2.1 poc");
+        runner::parse_poc(&recorder_poc, &parsed_recorder_spec.poc_names()).expect("valid v3 poc");
     let leaked = runner::run_poc(&parsed_recorder_spec, &parsed_poc).expect("recorder runs");
     assert!(
-        !leaked.total_claims.is_zero(),
+        leaked.assets[0].attacker_gain.is_positive(),
         "recorder balanceOf captures non-zero calldata word"
     );
 
@@ -731,9 +896,9 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
     let msg = format!("{err:?}");
     assert!(msg.contains("PoC specHash does not match description specHash"));
     for leaked_field in [
-        "totalClaims",
-        "targetBalance",
-        "attackerProfit",
+        "scopeLoss",
+        "attackerGain",
+        "assets",
         "trace",
         "2e1a7d4d",
         "d0e30db0",
@@ -744,8 +909,11 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
 
     // Even a spec omitting `attacker` must fail with the exact same specHash error (no caller oracle).
     let probe_spec_json = serde_json::to_string(&serde_json::json!({
-        "targetCreationCode": recorder_code,
+        "version": "3",
         "deployer": "0x00000000000000000000000000000000000000d0",
+        "contracts": [
+            {"name": "recorder", "creationCode": recorder_code, "constructorArgs": "0x"}
+        ],
         "accounts": {
             "probe": {
                 "address": "0x2000000000000000000000000000000000000002",
@@ -754,6 +922,8 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
         },
         "setup": [],
         "attacker": "probe",
+        "scope": ["recorder"],
+        "assets": {"native": true, "erc20": []},
         "clientSuiAddress": "0x000000000000000000000000000000000000000000000000000000000000c11e"
     }))
     .unwrap();
@@ -777,9 +947,12 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
 }
 
 #[test]
-fn test_t01_poc_v21_spec_hash_validation() {
-    let callers = vec!["attacker".to_string()];
-    let step = serde_json::json!({"caller": "attacker", "data": "0x", "value": "0"});
+fn test_t01_poc_spec_hash_validation() {
+    let names = runner::StepNames {
+        callers: vec!["attacker".to_string()],
+        contracts: vec!["vault".to_string()],
+    };
+    let step = serde_json::json!({"caller": "attacker", "to": "vault", "data": "0x", "value": "0"});
     let valid_hash = "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8";
     let expected = [
         0x8c, 0xe6, 0xb5, 0x45, 0x4b, 0x64, 0x8e, 0x2c, 0x62, 0xb5, 0xea, 0xb5, 0x57, 0x01, 0x38,
@@ -792,7 +965,7 @@ fn test_t01_poc_v21_spec_hash_validation() {
         "steps": [step]
     }))
     .unwrap();
-    assert!(runner::parse_poc_for_spec(&ok_poc, expected, &callers).is_ok());
+    assert!(runner::parse_poc_for_spec(&ok_poc, expected, &names).is_ok());
 
     let bad_pocs = [
         // Missing specHash (v1 format)
@@ -815,17 +988,20 @@ fn test_t01_poc_v21_spec_hash_validation() {
     for bad in bad_pocs {
         let bytes = serde_json::to_vec(&bad).unwrap();
         assert!(
-            runner::parse_poc(&bytes, &callers).is_err(),
-            "expected invalid v2.1 PoC to be rejected: {bad}"
+            runner::parse_poc(&bytes, &names).is_err(),
+            "expected invalid PoC to be rejected: {bad}"
         );
     }
 }
 
-#[test]
-fn test_t09_runner_error_has_no_revm_debug_format() {
-    let invalid_bytecode_spec = runner::RunSpec {
-        target_creation_code: revm::primitives::Bytes::from_static(&[0xfe]),
-        deployer: revm::primitives::Address::ZERO,
+fn code_spec(creation_code: &'static [u8]) -> runner::RunSpec {
+    runner::RunSpec {
+        deployer: revm::primitives::Address::from([0xd0; 20]),
+        contracts: vec![runner::SpecContract {
+            name: "vault".to_string(),
+            creation_code: revm::primitives::Bytes::from_static(creation_code),
+            constructor_args: revm::primitives::Bytes::new(),
+        }],
         accounts: std::collections::BTreeMap::from([(
             "attacker".to_string(),
             runner::SpecAccount {
@@ -835,21 +1011,78 @@ fn test_t09_runner_error_has_no_revm_debug_format() {
         )]),
         setup: Vec::new(),
         attacker: "attacker".to_string(),
+        scope: vec!["vault".to_string()],
+        assets: runner::SpecAssets {
+            native: true,
+            erc20: Vec::new(),
+        },
         client_sui_address: "0x000000000000000000000000000000000000000000000000000000000000c11e"
             .to_string(),
-    };
-    let poc = runner::Poc {
+    }
+}
+
+fn empty_call_poc(to: &str) -> runner::Poc {
+    runner::Poc {
         spec_hash: [0x11; 32],
         steps: vec![runner::PocStep {
             caller: "attacker".to_string(),
+            to: to.to_string(),
             data: revm::primitives::Bytes::new(),
             value: U256::ZERO,
         }],
-    };
-    let err = runner::run_poc(&invalid_bytecode_spec, &poc).unwrap_err();
-    assert_eq!(err.to_string(), "target deployment failed");
+    }
+}
+
+#[test]
+fn test_t09_runner_error_has_no_revm_debug_format() {
+    let err = runner::run_poc(&code_spec(&[0xfe]), &empty_call_poc("vault")).unwrap_err();
+    assert_eq!(err.to_string(), "contract vault deployment failed");
     assert!(!err.to_string().contains("InvalidFEOpcode"));
     assert!(!err.to_string().contains("EVMError"));
+}
+
+#[test]
+fn test_poc_cannot_sign_as_another_account() {
+    let mut spec = code_spec(&[0x00]);
+    spec.accounts.insert(
+        "victim".to_string(),
+        runner::SpecAccount {
+            address: revm::primitives::Address::from([0x22; 20]),
+            balance: U256::from(10u64),
+        },
+    );
+    let mut poc = empty_call_poc("vault");
+    poc.steps[0].caller = "victim".to_string();
+    let err = runner::run_poc(&spec, &poc).unwrap_err();
+    assert_eq!(err.to_string(), "step 0 caller is not allowed");
+}
+
+#[test]
+fn test_spec_without_working_balance_of_is_an_error_not_a_verdict() {
+    // Creation code that deploys an empty runtime: balanceOf returns no data.
+    let mut spec = code_spec(&[0x60, 0x00, 0x60, 0x00, 0xf3]);
+    spec.assets = runner::SpecAssets {
+        native: false,
+        erc20: vec!["vault".to_string()],
+    };
+    let err = runner::run_poc(&spec, &empty_call_poc("vault")).unwrap_err();
+    assert_eq!(err.to_string(), "asset has no working balanceOf");
+}
+
+#[test]
+fn test_invalid_spec_in_code_is_rejected_before_running() {
+    let mut spec = code_spec(&[0x00]);
+    spec.scope = vec!["missing".to_string()];
+    let err = runner::run_poc(&spec, &empty_call_poc("vault")).unwrap_err();
+    assert_eq!(err.to_string(), "scope contract missing is unknown");
+
+    let mut spec = code_spec(&[0x00]);
+    spec.assets = runner::SpecAssets {
+        native: false,
+        erc20: Vec::new(),
+    };
+    let err = runner::run_poc(&spec, &empty_call_poc("vault")).unwrap_err();
+    assert_eq!(err.to_string(), "assets must list at least one asset");
 }
 
 #[tokio::test]
@@ -942,9 +1175,9 @@ async fn test_http_router_security_and_no_sign_evm() {
 }
 
 #[test]
-fn test_spec_v22_client_sui_address_validation() {
+fn test_spec_client_sui_address_validation() {
     let valid_spec: Value = serde_json::from_str(VAULT_SPEC_JSON).expect("valid vault spec");
-    let parsed = runner::parse_spec(VAULT_SPEC_JSON.as_bytes()).expect("v2.2 spec must parse");
+    let parsed = runner::parse_spec(VAULT_SPEC_JSON.as_bytes()).expect("v3 spec must parse");
     assert_eq!(
         parsed.client_sui_address,
         "0x000000000000000000000000000000000000000000000000000000000000c11e"
@@ -1114,13 +1347,8 @@ fn handover_test_fixture() -> (
     handover::HandoverRequest,
     arc::OnchainJob,
 ) {
-    let fixtures: ParityFixtures =
-        serde_json::from_str(PARITY_FIXTURES_JSON).expect("valid parity cases.json");
-    let real_case = fixtures
-        .cases
-        .iter()
-        .find(|c| c.name == "real_exploit")
-        .expect("real_exploit fixture");
+    let fixtures = load_fixtures();
+    let real_case = find_case(&fixtures, "native_vault", "real_exploit");
     let poc_bytes = serde_json::to_vec(&real_case.poc).unwrap();
     let deliverable = Sha256::digest(&poc_bytes).digest;
     let spec_hash = eip712::keccak256(VAULT_SPEC_JSON.as_bytes());

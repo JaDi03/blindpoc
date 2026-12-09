@@ -1,7 +1,7 @@
 import { Common, Hardfork, Mainnet } from "@ethereumjs/common";
 import { createEVM } from "@ethereumjs/evm";
 import { SimpleStateManager } from "@ethereumjs/statemanager";
-import { createAccount, createAddressFromString, type Address } from "@ethereumjs/util";
+import { createAccount, createAddressFromString, createZeroAddress, type Address } from "@ethereumjs/util";
 import {
   bytesToHex,
   concatHex,
@@ -58,13 +58,15 @@ type Evm = Awaited<ReturnType<typeof createEVM>>;
 async function resetTxContext(
   evm: Evm,
   stateManager: SimpleStateManager,
-  warmCaller?: Address,
+  warm: readonly Address[] = [],
 ): Promise<void> {
-  // Isolate each step as a fresh transaction for EIP-2929 warm lists and EIP-2200 original slots.
+  // Each step is a fresh transaction: EIP-2929 starts it with the sender, the call target, the
+  // active precompiles and the coinbase (EIP-3651) warm, and EIP-2200 original slots are reset.
   await evm.journal.cleanup();
   stateManager.originalStorageCache.clear();
-  if (warmCaller !== undefined) {
-    evm.journal.addWarmedAddress(warmCaller.bytes);
+  for (const address of [...warm, createZeroAddress()]) evm.journal.addWarmedAddress(address.bytes);
+  for (const precompile of evm.precompiles.keys()) {
+    evm.journal.addWarmedAddress(createAddressFromString(`0x${precompile}`).bytes);
   }
 }
 
@@ -111,7 +113,7 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
   const contractAddress = specContractAddresses(spec);
   for (const [i, contract] of spec.contracts.entries()) {
     await setNonce(evm, deployer, BigInt(i));
-    await resetTxContext(evm, stateManager, deployer);
+    await resetTxContext(evm, stateManager, [deployer]);
     const deployed = await evm.runCall({
       caller: deployer,
       data: hexToBytes(concatHex([contract.creationCode, contract.constructorArgs])),
@@ -132,10 +134,11 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
     if (caller === undefined) throw new PocValidationError(`unknown caller ${step.caller}`);
     const creates = step.to === CREATE_TARGET;
     if (creates) await setNonce(evm, caller, BigInt(pocContracts.length));
-    await resetTxContext(evm, stateManager, caller);
+    const to = creates ? undefined : createAddressFromString(targetOf(step.to));
+    await resetTxContext(evm, stateManager, to === undefined ? [caller] : [caller, to]);
     const res = await evm.runCall({
       caller,
-      ...(creates ? {} : { to: createAddressFromString(targetOf(step.to)) }),
+      ...(to === undefined ? {} : { to }),
       data: hexToBytes(step.data),
       value: step.value,
       gasLimit: STEP_GAS_LIMIT,
@@ -156,10 +159,11 @@ export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
   // balanceOf runs as a call whose state changes are thrown away, so measuring never alters the run
   const tokenBalance = async (token: Hex, holder: Hex): Promise<bigint> => {
     await evm.journal.checkpoint();
-    await resetTxContext(evm, stateManager, deployer);
+    const to = createAddressFromString(token);
+    await resetTxContext(evm, stateManager, [deployer, to]);
     const res = await evm.runCall({
       caller: deployer,
-      to: createAddressFromString(token),
+      to,
       data: hexToBytes(encodeFunctionData({ abi: balanceOfAbi, functionName: "balanceOf", args: [holder] })),
       gasLimit: STEP_GAS_LIMIT,
     });

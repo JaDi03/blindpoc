@@ -237,6 +237,37 @@ void describe("runPoc v3: exploit rule", () => {
   });
 });
 
+void describe("runPoc v3: every step starts like an EIP-2929 transaction", () => {
+  const gasOf = async (...steps: PocStep[]) => (await runPoc(nativeSpec, poc(...steps))).trace.at(-1)?.gasUsed;
+
+  void it("starts with the active precompiles warm", async () => {
+    // initcode: STATICCALL(gas, 0x02, 0, 0, 0, 0)
+    assert.equal(await gasOf(step("attacker", CREATE_TARGET, "0x600060006000600060025afa5000")), 179n);
+    assert.equal(await gasOf(step("attacker", `0x${"00".repeat(19)}02`, "0x")), 60n);
+  });
+
+  void it("starts with the Osaka-only p256verify precompile warm", async () => {
+    assert.equal(await gasOf(step("attacker", CREATE_TARGET, "0x60006000600060006101005afa5000")), 7019n);
+  });
+
+  void it("starts with the coinbase warm", async () => {
+    // initcode: BALANCE(0x00)
+    assert.equal(await gasOf(step("attacker", CREATE_TARGET, "0x6000315000")), 105n);
+  });
+
+  void it("starts with the call target warm", async () => {
+    const drainerArgs = encodeAbiParameters([{ type: "address" }], [vaultAddress]);
+    const result = await runPoc(
+      nativeSpec,
+      poc(
+        step("attacker", CREATE_TARGET, `${DRAINER_CODE}${drainerArgs.slice(2)}` as Hex),
+        step("attacker", pocContractAddress(ATTACKER, 0), encodeFunctionData({ abi: drainerAbi, functionName: "attack" }), parseEther("1")),
+      ),
+    );
+    assert.equal(result.trace.at(-1)?.gasUsed, 144543n);
+  });
+});
+
 void describe("runPoc v3: refusals", () => {
   void it("refuses a PoC step signed by any account other than the attacker", async () => {
     await assert.rejects(
@@ -333,6 +364,7 @@ void describe("parseSpec & buildSpec (v3)", () => {
     refuses({ version: "2" });
     refuses({ extra: true });
     refuses({ clientSuiAddress: CLIENT_SUI.toUpperCase() });
+    refuses({ clientSuiAddress: `0x${"00".repeat(32)}` });
     refuses({ contracts: [] });
     refuses({ contracts: [{ name: "new", creationCode: TOKEN_CODE, constructorArgs: "0x" }] });
     refuses({

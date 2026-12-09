@@ -17,6 +17,15 @@ pub struct PublicStepTrace {
     pub gas_used: String,
 }
 
+/// Per-asset outcome as signed decimal strings.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicAssetOutcome {
+    pub asset: String,
+    pub scope_loss: String,
+    pub attacker_gain: String,
+}
+
 /// Public verdict artifact hashed into EIP-712 `Verdict.verdictHash`.
 /// Field order is fixed and serialized without whitespace for deterministic hashing.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -26,9 +35,7 @@ pub struct PublicVerdict {
     pub spec_hash: String,
     pub deliverable: String,
     pub pass: bool,
-    pub target_balance: String,
-    pub total_claims: String,
-    pub attacker_profit: String,
+    pub assets: Vec<PublicAssetOutcome>,
     pub trace: Vec<PublicStepTrace>,
     pub enclave_evm_address: String,
 }
@@ -57,9 +64,15 @@ impl PublicVerdict {
             spec_hash: format!("0x{}", Hex::encode(spec_hash)),
             deliverable: format!("0x{}", Hex::encode(deliverable)),
             pass: result.broken,
-            target_balance: result.target_balance.to_string(),
-            total_claims: result.total_claims.to_string(),
-            attacker_profit: result.attacker_profit.to_string(),
+            assets: result
+                .assets
+                .iter()
+                .map(|a| PublicAssetOutcome {
+                    asset: a.asset.clone(),
+                    scope_loss: a.scope_loss.to_string(),
+                    attacker_gain: a.attacker_gain.to_string(),
+                })
+                .collect(),
             trace,
             enclave_evm_address: enclave_evm_address.to_ascii_lowercase(),
         }

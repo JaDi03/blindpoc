@@ -42,34 +42,58 @@ cargo check -j 2 --no-default-features --features seal-example
 
 `/sign_evm` is intentionally not compiled or mounted under `blindpoc-evaluator`.
 
-## 3. `RunSpec` JSON Schema
+## 3. `RunSpec` v3 and PoC v3
 
 All `uint256` values (`balance`, `value`) are encoded as canonical decimal strings (`^(?:0|[1-9][0-9]{0,77})$`).
-Account names match `^[a-z][a-z0-9_-]{0,31}$`.
+Account and contract names match `^[a-z][a-z0-9_-]{0,31}$`. The Rust parser follows
+`packages/core/src/runner/spec-format.ts` and `poc-format.ts` rule by rule.
 
 | Field | Type | Rules |
 |---|---|---|
-| `targetCreationCode` | `string` | Non-empty `0x`-prefixed even-length hex creation bytecode |
-| `deployer` | `string` | `0x`-prefixed 20-byte EVM address |
-| `accounts` | `object` | 1 to 64 entries of `{ address, balance }` keyed by account name |
-| `setup` | `array` | 0 to 64 steps of `{ caller, data, value }` executed before the PoC |
-| `attacker` | `string` | Key present in `accounts` used to measure `attackerProfit` |
+| `version` | `string` | Exactly `"3"` |
+| `deployer` | `string` | `0x`-prefixed 20-byte EVM address; deploys the contracts and is not a callable account |
+| `contracts` | `array` | 1 to 8 `{ name, creationCode, constructorArgs }`, unique names, never `"new"`, non-empty hex `creationCode`; deployed in order with CREATE from nonce 0, 1, ... as `creationCode ++ constructorArgs` |
+| `accounts` | `object` | 1 to 64 entries of `{ address, balance }` keyed by account name; addresses unique and different from the deployer and the contract addresses; no name equal to a contract name |
+| `setup` | `array` | 0 to 64 steps of `{ caller, to, data, value }`; `to` is a contract name or a lowercase address, never `"new"` |
+| `attacker` | `string` | Key present in `accounts`; the only account a PoC may sign as |
+| `scope` | `array` | 1 to 8 unique contract names whose assets are protected |
+| `assets` | `object` | `{ native: bool, erc20: [contract names] }`, up to 8 tokens, at least one asset |
 | `clientSuiAddress` | `string` | Mandatory `0x`-prefixed 64 lowercase hex Sui address (non-zero) receiving `PocBox` access on `/handover`; ignored by the EVM runner |
 
-`Poc` plaintext JSON follows v2.1 (`parsePoc`): `{"specHash":"0x<64 lowercase hex>","steps":[{"caller","data","value"}]}`
-with 1 to 16 steps, `data` up to 8192 bytes, and `STEP_GAS_LIMIT = 5_000_000`.
+`Poc` plaintext JSON (`parsePoc`): `{"specHash":"0x<64 lowercase hex>","steps":[{"caller","to","data","value"}]}`
+with 1 to 16 steps and `STEP_GAS_LIMIT = 5_000_000` per step.
+- `caller` is only the attacker account.
+- `to` is a spec contract name, `"new"`, or a lowercase address.
+- `data` is up to 8192 bytes; with `"new"` it is the creation code of an attacker contract, 1 to 24576 bytes.
+
 After decrypting the Seal ciphertext and checking `sha256(poc) == deliverable`, `/evaluate` enforces
 `poc.specHash == specHash` from `description` before parsing the host spec or executing `revm`.
 
-### `VulnerableVault` Spec Example
+Execution rules:
+- Each contract is deployed by `deployer` after fixing its nonce to its index; the address must be
+  `CREATE(deployer, i)`, otherwise the run fails.
+- Each `"new"` step first fixes the attacker nonce to the number of earlier `"new"` steps (failed ones
+  count), so the address must be `CREATE(attacker, k)`.
+- Each asset is measured after `setup` and after the PoC. Native balance is the account balance;
+  an ERC-20 balance is `balanceOf(holder)` called by `deployer` with its state changes discarded. A
+  `balanceOf` that reverts or does not return 32 bytes fails the run (an error, never a verdict).
+- Per asset, `scopeLoss` = scope balance before minus after; `attackerGain` = attacker plus the
+  contracts the PoC deployed with `"new"`, after minus before. Both are signed decimals.
+- `pass` is true when, for some asset, `scopeLoss > 0` and `attackerGain > 0`.
 
-A full runnable fixture generated from `contracts/out/VulnerableVault.sol/VulnerableVault.json` is
-stored in `enclave/parity/fixtures/vulnerable-vault-spec.json`. Abbreviated shape:
+### Spec examples
+
+Full runnable specs generated from `contracts/out` are stored in
+`enclave/parity/fixtures/cases.json` (one per suite) and
+`enclave/parity/fixtures/vulnerable-vault-spec.json`. Abbreviated shape:
 
 ```json
 {
-  "targetCreationCode": "0x6080604052...",
+  "version": "3",
   "deployer": "0x00000000000000000000000000000000000000d0",
+  "contracts": [
+    { "name": "vault", "creationCode": "0x6080604052...", "constructorArgs": "0x" }
+  ],
   "accounts": {
     "honest": {
       "address": "0x1000000000000000000000000000000000000001",
@@ -78,20 +102,14 @@ stored in `enclave/parity/fixtures/vulnerable-vault-spec.json`. Abbreviated shap
     "attacker": {
       "address": "0x2000000000000000000000000000000000000002",
       "balance": "1000000000000000000"
-    },
-    "other": {
-      "address": "0x3000000000000000000000000000000000000003",
-      "balance": "0"
     }
   },
   "setup": [
-    {
-      "caller": "honest",
-      "data": "0xd0e30db0",
-      "value": "10000000000000000000"
-    }
+    { "caller": "honest", "to": "vault", "data": "0xd0e30db0", "value": "10000000000000000000" }
   ],
   "attacker": "attacker",
+  "scope": ["vault"],
+  "assets": { "native": true, "erc20": [] },
   "clientSuiAddress": "0x000000000000000000000000000000000000000000000000000000000000c11e"
 }
 ```
@@ -99,15 +117,15 @@ stored in `enclave/parity/fixtures/vulnerable-vault-spec.json`. Abbreviated shap
 ## 4. Canonical Public Verdict and `verdictHash`
 
 `verdictJson` is serialized without whitespace and with fixed key order, omitting all PoC callers,
-calldata, and values:
+targets, calldata, and values:
 
 ```json
-{"jobId":"7","specHash":"0x...","deliverable":"0x...","pass":true,"targetBalance":"0","totalClaims":"15000000000000000000","attackerProfit":"10000000000000000000","trace":[{"index":0,"phase":"setup","ok":true,"gasUsed":"23871"}],"enclaveEvmAddress":"0x..."}
+{"jobId":"7","specHash":"0x...","deliverable":"0x...","pass":true,"assets":[{"asset":"native","scopeLoss":"10000000000000000000","attackerGain":"10000000000000000000"}],"trace":[{"index":0,"phase":"setup","ok":true,"gasUsed":"23871"}],"enclaveEvmAddress":"0x..."}
 ```
 
 `verdictHash` is `keccak256(utf8Bytes(verdictJson))` (guaranteed non-zero).
-Each step in `trace` runs with standard per-transaction Osaka EIP-2929 and EIP-2200 gas
-accounting (pre-refund execution gas without L1 intrinsic transaction gas).
+Each step in `trace` runs as its own transaction with Osaka EIP-2929 and EIP-2200 gas accounting
+(pre-refund execution gas without L1 intrinsic transaction gas).
 The EIP-712 `Verdict(uint256 jobId,bytes32 deliverable,bytes32 descriptionHash,bool pass,bytes32 verdictHash)`
 signature uses domain `name = "BlindEvaluator"`, `version = "2"`, `chainId`, and `verifyingContract`,
 producing 65 bytes `r || s || v` with low `s` and `v` in `{27, 28}`.

@@ -159,8 +159,7 @@ pub(crate) async fn evaluate_plaintext_bytes(
     let spec = runner::parse_spec(input.spec_json.as_bytes())
         .map_err(|e| EnclaveError::GenericError(format!("Invalid spec: {e}")))?;
 
-    let known_callers: Vec<String> = spec.accounts.keys().cloned().collect();
-    let poc = runner::parse_poc_for_spec(input.poc_bytes, spec_hash, &known_callers)
+    let poc = runner::parse_poc_for_spec(input.poc_bytes, spec_hash, &spec.poc_names())
         .map_err(|e| EnclaveError::GenericError(format!("Invalid PoC: {e}")))?;
 
     let run_result = tokio::task::spawn_blocking(move || runner::run_poc(&spec, &poc))

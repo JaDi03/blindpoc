@@ -191,7 +191,13 @@ export function checkSpec(spec: RunSpec): void {
   if (!spec.assets.native && spec.assets.erc20.length === 0) {
     throw new PocValidationError("assets must list at least one asset");
   }
-  assertLowerHex32(spec.clientSuiAddress, "clientSuiAddress");
+  assertClientSuiAddress(spec.clientSuiAddress);
+}
+
+function assertClientSuiAddress(value: unknown): Hex {
+  const address = assertLowerHex32(value, "clientSuiAddress");
+  if (/^0x0{64}$/.test(address)) throw new PocValidationError("bad clientSuiAddress");
+  return address;
 }
 
 function onlyKeys(raw: Record<string, unknown>, allowed: readonly string[], label: string): void {
@@ -279,7 +285,7 @@ export function parseSpec(input: unknown): RunSpec {
     native: input.assets.native,
     erc20: parseNameList(input.assets.erc20, "assets erc20"),
   };
-  const clientSuiAddress = assertLowerHex32(input.clientSuiAddress, "clientSuiAddress");
+  const clientSuiAddress = assertClientSuiAddress(input.clientSuiAddress);
 
   const spec: RunSpec = {
     deployer: input.deployer,

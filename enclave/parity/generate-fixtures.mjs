@@ -150,6 +150,25 @@ const suites = [
           step("attacker", pocContractAddress(ATTACKER, 1), call(drainerAbi, "attack"), parseEther("1")),
         ],
       },
+      {
+        // initcode that STATICCALLs sha256 (0x02): precompiles start every transaction warm
+        name: "create_calls_precompile",
+        steps: [step("attacker", CREATE_TARGET, "0x600060006000600060025afa5000")],
+      },
+      {
+        // same shape against the Osaka-only p256verify (0x100)
+        name: "create_calls_p256verify",
+        steps: [step("attacker", CREATE_TARGET, "0x60006000600060006101005afa5000")],
+      },
+      {
+        // BALANCE of the zero-address coinbase, warm since EIP-3651
+        name: "create_reads_coinbase_balance",
+        steps: [step("attacker", CREATE_TARGET, "0x6000315000")],
+      },
+      {
+        name: "calls_precompile_directly",
+        steps: [step("attacker", `0x${"00".repeat(19)}02`, "0x")],
+      },
       { name: "reverted_step", steps: [vaultCall("withdraw", [parseEther("5")])] },
       { name: "max_steps", steps: Array.from({ length: MAX_STEPS }, () => vaultCall("transfer", [OTHER, 0n])) },
     ],
@@ -264,6 +283,7 @@ const invalidSpecs = [
     name: "duplicate_account_address",
     patch: { accounts: { a: { address: HONEST, balance: "0" }, b: { address: HONEST, balance: "0" } } },
   },
+  { name: "zero_client_sui", patch: { clientSuiAddress: `0x${"00".repeat(32)}` } },
   { name: "uppercase_client_sui", patch: { clientSuiAddress: CLIENT_SUI.toUpperCase() } },
 ].map(({ name, patch }) => ({ name, spec: { ...baseSpec, ...patch } }));
 for (const bad of invalidSpecs) {
