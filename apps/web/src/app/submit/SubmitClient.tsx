@@ -360,7 +360,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
           className={styles.textarea}
           rows={10}
           spellCheck={false}
-          placeholder='{ "steps": [{ "caller": "attacker", "data": "0x…", "value": "0" }] }'
+          placeholder='{ "steps": [{ "caller": "attacker", "to": "vault", "data": "0x…", "value": "0" }] }'
           value={exploitText}
           onChange={(event) => {
             setExploitText(event.target.value);

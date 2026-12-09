@@ -35,9 +35,7 @@ async function signedRecord(jobId: bigint, pass: boolean) {
     enclaveEvmAddress: enclave,
     result: {
       broken: pass,
-      targetBalance: 0n,
-      totalClaims: 2n,
-      attackerProfit: pass ? 5n : 0n,
+      assets: [{ asset: "native", scopeLoss: pass ? 5n : 0n, attackerGain: pass ? 5n : 0n }],
       trace: [{ index: 0, phase: "poc", caller: "attacker", ok: true, gasUsed: 21000n }],
     },
   });

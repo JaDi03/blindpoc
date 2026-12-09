@@ -103,7 +103,7 @@ export function loadPublicConfig(): Promise<SubmitPublicConfig> {
   return api<SubmitPublicConfig>("/api/submit/config");
 }
 
-/** Parses `{ "steps": [{ "caller", "data", "value" }] }` (or a full PoC with `specHash`) into steps. */
+/** Parses `{ "steps": [{ "caller", "to", "data", "value" }] }` (or a full PoC with `specHash`) into steps. */
 export function parseStepsJson(text: string): PocStep[] {
   let input: unknown;
   try {
@@ -117,14 +117,20 @@ export function parseStepsJson(text: string): PocStep[] {
   }
   return steps.map((raw: unknown, i) => {
     const step = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
-    const { caller, data, value } = step;
-    if (typeof caller !== "string" || typeof data !== "string" || typeof value !== "string" || !DECIMAL.test(value)) {
+    const { caller, to, data, value } = step;
+    if (
+      typeof caller !== "string" ||
+      typeof to !== "string" ||
+      typeof data !== "string" ||
+      typeof value !== "string" ||
+      !DECIMAL.test(value)
+    ) {
       throw new SubmitFlowError(
-        `Step ${String(i + 1)} needs "caller", hex "data" and a decimal string "value".`,
+        `Step ${String(i + 1)} needs "caller", "to", hex "data" and a decimal string "value".`,
         false,
       );
     }
-    return { caller, data: data as Hex, value: BigInt(value) };
+    return { caller, to, data: data as Hex, value: BigInt(value) };
   });
 }
 
