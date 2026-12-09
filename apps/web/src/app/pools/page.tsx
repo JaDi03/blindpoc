@@ -12,7 +12,17 @@ export default async function PoolsPage() {
   try {
     const views = chainViews();
     const [pools, decimals] = await Promise.all([views.listPools(), views.usdcDecimals()]);
-    content = <PoolList pools={pools} decimals={decimals} empty="No bounty pool exists yet." />;
+    content = (
+      <PoolList
+        pools={pools}
+        decimals={decimals}
+        empty={
+          <>
+            No bounty pool exists yet. <Link href="/pools/new">Create a pool</Link>.
+          </>
+        }
+      />
+    );
   } catch (err) {
     content = <ChainError error={err} />;
   }

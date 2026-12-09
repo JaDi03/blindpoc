@@ -33,6 +33,33 @@ export default async function HomePage() {
         </p>
       </section>
 
+      <section className={styles.caseGrid} aria-label="Choose your side">
+        <div className={styles.caseBox}>
+          <h2>For projects</h2>
+          <p>
+            Lock USDC for each valid exploit against your contracts. You read an exploit only after it is paid, and you
+            get back what is left when the pool ends.
+          </p>
+          <div className={styles.actions}>
+            <Link href="/projects" className={styles.primaryLink}>
+              Open the project side
+            </Link>
+          </div>
+        </div>
+        <div className={styles.caseBox}>
+          <h2>For researchers</h2>
+          <p>
+            Send an encrypted exploit to an open pool. If it breaks the contracts, Arc pays you without the project
+            seeing it first.
+          </p>
+          <div className={styles.actions}>
+            <Link href="/researchers" className={styles.primaryLink}>
+              Open the researcher side
+            </Link>
+          </div>
+        </div>
+      </section>
+
       <section className={styles.section} aria-labelledby="open-title">
         <div className="pageHead">
           <h2 id="open-title">Open pools</h2>

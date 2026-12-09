@@ -5,13 +5,17 @@ import { usePathname } from "next/navigation";
 import { cx } from "../lib/cx.ts";
 import styles from "./SiteHeader.module.css";
 
+// each zone stays highlighted on the pages of its own path
 const NAV_ITEMS = [
-  { href: "/", label: "Overview" },
-  { href: "/pools", label: "Pools" },
-  { href: "/submit", label: "Submit" },
-  { href: "/verify", label: "Verify" },
-  { href: "/me", label: "Mine" },
+  { href: "/", label: "Overview", paths: [] },
+  { href: "/projects", label: "For projects", paths: ["/projects", "/pools/new"] },
+  { href: "/researchers", label: "For researchers", paths: ["/researchers", "/submit", "/me"] },
+  { href: "/verify", label: "Verify", paths: ["/verify"] },
 ] as const;
+
+function isUnder(pathname: string, path: string): boolean {
+  return pathname === path || pathname.startsWith(`${path}/`);
+}
 
 export function SiteHeader() {
   const pathname = usePathname();
@@ -25,9 +29,7 @@ export function SiteHeader() {
         <nav aria-label="Primary" className={styles.nav}>
           {NAV_ITEMS.map((item) => {
             const isActive =
-              item.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(item.href);
+              item.href === "/" ? pathname === "/" : item.paths.some((path) => isUnder(pathname, path));
             return (
               <Link
                 key={item.href}

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChainError } from "../../../components/ChainError.tsx";
 import { HashValue } from "../../../components/HashValue.tsx";
+import { SubmitLink } from "../../../components/SubmitLink.tsx";
 import { buildArcAddressUrl, buildArcTxUrl, buildWalrusBlobUrl } from "../../../config/network.ts";
 import { formatUnixTime, formatUsdc, shortAddress } from "../../../lib/format.ts";
 import { jobStateText } from "../../../lib/job-state.ts";
@@ -81,11 +82,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
     <div className="pageStack">
       <div className="pageHead">
         <h1>Pool #{pool.poolId}</h1>
-        {canSubmit ? (
-          <Link href={`/submit?pool=${pool.poolId}`} className={styles.primary}>
-            Submit an exploit
-          </Link>
-        ) : null}
+        {canSubmit ? <SubmitLink poolId={pool.poolId} owner={pool.owner} className={styles.primary} /> : null}
       </div>
 
       <section aria-labelledby="terms" className={styles.section}>

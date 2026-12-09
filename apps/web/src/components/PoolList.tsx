@@ -1,7 +1,9 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { formatUnixTime, formatUsdc } from "../lib/format.ts";
 import type { PoolSummary } from "../server/chain/views.ts";
 import styles from "./PoolList.module.css";
+import { SubmitLink } from "./SubmitLink.tsx";
 
 function poolState(pool: PoolSummary, nowSeconds: bigint): string {
   if (pool.acceptsSubmissions) return "Open";
@@ -14,16 +16,14 @@ interface PoolListProps {
   pools: readonly PoolSummary[];
   decimals: number;
   /** Shown instead of the list when `pools` is empty. */
-  empty: string;
+  empty: ReactNode;
+  /** Offer "Submit an exploit" on open pools; off in the owner's own list. */
+  showSubmit?: boolean;
 }
 
-export function PoolList({ pools, decimals, empty }: PoolListProps) {
+export function PoolList({ pools, decimals, empty, showSubmit = true }: PoolListProps) {
   if (pools.length === 0) {
-    return (
-      <p className="proseMeasure">
-        {empty} <Link href="/pools/new">Create a pool</Link>.
-      </p>
-    );
+    return <p className="proseMeasure">{empty}</p>;
   }
   const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
   return (
@@ -51,10 +51,8 @@ export function PoolList({ pools, decimals, empty }: PoolListProps) {
               <dt>Submissions</dt>
               <dd className="tabular">{pool.entries}</dd>
             </dl>
-            {pool.acceptsSubmissions ? (
-              <Link href={`/submit?pool=${pool.poolId}`} className={styles.action}>
-                Submit an exploit
-              </Link>
+            {pool.acceptsSubmissions && showSubmit ? (
+              <SubmitLink poolId={pool.poolId} owner={pool.owner} className={styles.action} />
             ) : null}
           </li>
         );
