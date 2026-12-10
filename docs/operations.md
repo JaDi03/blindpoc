@@ -41,11 +41,21 @@ Copy the repository at the commit you want to measure (for example with `git bun
 cd blindpoc/enclave
 sg docker -c "make ENCLAVE_APP=blindpoc-evaluator"   # about 10 minutes; writes out/nitro.pcrs
 cat out/nitro.pcrs
+# the enclave reaches Arc only through this proxy; start it before the enclave
+pgrep -f "[v]sock-proxy 8101" || sudo setsid nohup vsock-proxy 8101 rpc.testnet.arc.io 443 \
+  --config /etc/nitro_enclaves/vsock-proxy.yaml > ~/vsock-arc.log 2>&1 < /dev/null &
 sudo nitro-cli run-enclave --cpu-count 2 --memory 512M --eif-path out/nitro.eif
 sudo nitro-cli describe-enclaves                     # State RUNNING, Flags NONE
 sudo setsid nohup bash expose_enclave.sh > ~/expose.log 2>&1 < /dev/null &
 curl -s http://127.0.0.1:3000/health_check
+# the health check opens a connection to the Arc proxy; expect an ESTAB line on 3:8101
+(curl -s -o /dev/null http://127.0.0.1:3000/health_check &)
+for i in $(seq 1 20); do sudo ss --vsock -a -n | grep -v LISTEN | grep ":8101"; sleep 0.05; done | sort -u
 ```
+
+The launch script starts the Arc proxy only on the instance's first boot. An enclave started
+without it cannot reach Arc, and it keeps failing even after the proxy comes up: its calls end in
+`{"error":"Arc RPC request failed"}`. Start the proxy, then restart the enclave (section 5).
 
 `expose_enclave.sh` needs `sudo` because `nitro-cli describe-enclaves` must read its log file.
 In `/health_check`, `"rpc.testnet.arc.io": false` only means the RPC answers `404` to a plain
@@ -139,6 +149,13 @@ and expose only, no rebuild) and 3 (no `update_pcrs`), then restart the host:
 Restart only when no paid job is waiting for its handover (every `pass` and `released` job in the
 host state has a `handoverDigest`). A PocBox only accepts `add_client` from the enclave that was
 registered when it was created, so a handover pending across a restart cannot be completed.
+
+### After stopping and starting the instance
+
+A stopped instance keeps its disk, so the image, the host state and the env file survive. Its
+public IP changes, and the Arc proxy is gone. Run the proxy command of section 2 before the
+enclave, then do this section. To pause between sessions:
+`aws ec2 stop-instances --region us-east-2 --instance-ids <instance-id>`.
 
 ## 6. Shut everything down
 
