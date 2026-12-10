@@ -61,7 +61,54 @@ export interface ArcIndexConfig {
   readonly maxLogBlockRange: bigint;
   /** Shortest time between two network refreshes, whatever the number of visitors. */
   readonly minRefreshMs: number;
+  /** Wait between two log reads of one refresh, so a long catch-up stays under the RPC rate limit. */
+  readonly rangePauseMs?: number;
 }
+
+/** Keeps what the index read across restarts. The data is public chain data only. */
+export interface ArcIndexStore {
+  load(): string | null;
+  save(text: string): void;
+}
+
+export interface ArcIndexOptions {
+  readonly now?: () => number;
+  readonly store?: ArcIndexStore;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+interface SavedIndex {
+  readonly key: string;
+  readonly scannedTo: bigint;
+  readonly pools: [string, IndexedPool][];
+  readonly entries: [string, IndexedEntry][];
+  readonly jobs: [string, IndexedJobEvents][];
+}
+
+const BIGINT_TAG = "$bigint";
+
+// bigints are written as {"$bigint":"123"}: no text field of an event can turn into a number
+function encodeSaved(saved: SavedIndex): string {
+  return JSON.stringify(saved, (_key, value: unknown) =>
+    typeof value === "bigint" ? { [BIGINT_TAG]: value.toString() } : value,
+  );
+}
+
+function decodeSaved(text: string): unknown {
+  return JSON.parse(text, (_key, value: unknown) => {
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      const keys = Object.keys(value);
+      const tagged = (value as Record<string, unknown>)[BIGINT_TAG];
+      if (keys.length === 1 && typeof tagged === "string" && /^\d+$/.test(tagged)) return BigInt(tagged);
+    }
+    return value;
+  });
+}
+
+const isPairList = (value: unknown): value is [string, unknown][] =>
+  Array.isArray(value) && value.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === "string");
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const ref = (log: { transactionHash: Hex | null; blockNumber: bigint | null }): ChainRef => ({
   txHash: log.transactionHash ?? "0x",
@@ -83,12 +130,72 @@ export class ArcIndex {
   private readonly source: ArcLogSource;
   private readonly config: ArcIndexConfig;
   private readonly now: () => number;
+  private readonly store: ArcIndexStore | undefined;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly key: string;
 
-  constructor(source: ArcLogSource, config: ArcIndexConfig, now: () => number = Date.now) {
+  constructor(source: ArcLogSource, config: ArcIndexConfig, options: ArcIndexOptions = {}) {
     this.source = source;
     this.config = config;
-    this.now = now;
+    this.now = options.now ?? Date.now;
+    this.store = options.store;
+    this.sleep = options.sleep ?? defaultSleep;
     this.scannedTo = config.startBlock - 1n;
+    this.key = [config.bountyPoolAddress, config.blindEvaluatorAddress, config.escrowAddress]
+      .map((a) => a.toLowerCase())
+      .concat(config.startBlock.toString())
+      .join("|");
+    this.restore();
+  }
+
+  /** Loads a saved index of the same contracts and start block; anything else starts from scratch. */
+  private restore(): void {
+    let text: string | null;
+    try {
+      text = this.store?.load() ?? null;
+    } catch {
+      return;
+    }
+    if (text === null) return;
+    let raw: unknown;
+    try {
+      raw = decodeSaved(text);
+    } catch {
+      return;
+    }
+    if (typeof raw !== "object" || raw === null) return;
+    const saved = raw as Partial<Record<keyof SavedIndex, unknown>>;
+    if (
+      saved.key !== this.key ||
+      typeof saved.scannedTo !== "bigint" ||
+      saved.scannedTo < this.config.startBlock - 1n ||
+      !isPairList(saved.pools) ||
+      !isPairList(saved.entries) ||
+      !isPairList(saved.jobs)
+    ) {
+      return;
+    }
+    for (const [k, v] of saved.pools) this.pools.set(k, v as IndexedPool);
+    for (const [k, v] of saved.entries) this.entries.set(k, v as IndexedEntry);
+    for (const [k, v] of saved.jobs) this.jobs.set(k, v as IndexedJobEvents);
+    this.scannedTo = saved.scannedTo;
+  }
+
+  private persist(): void {
+    if (this.store === undefined) return;
+    try {
+      this.store.save(
+        encodeSaved({
+          key: this.key,
+          scannedTo: this.scannedTo,
+          pools: [...this.pools],
+          entries: [...this.entries],
+          jobs: [...this.jobs],
+        }),
+      );
+    } catch {
+      // a failed write only means the next restart reads more blocks; the index in memory is intact
+    }
   }
 
   /** Brings the index up to the chain head unless it was refreshed recently. */
@@ -126,13 +233,18 @@ export class ArcIndex {
     const head = await this.source.getBlockNumber();
     const { bountyPoolAddress, blindEvaluatorAddress, escrowAddress, maxLogBlockRange } = this.config;
     const addresses = [bountyPoolAddress, blindEvaluatorAddress, escrowAddress].map((a) => a.toLowerCase());
+    const pause = this.config.rangePauseMs ?? 0;
+    let advanced = false;
     for (let from = this.scannedTo + 1n; from <= head; ) {
+      if (advanced && pause > 0) await this.sleep(pause);
       const to = from + maxLogBlockRange - 1n < head ? from + maxLogBlockRange - 1n : head;
       const logs = await this.source.getLogs({ address: addresses as Hex[], fromBlock: from, toBlock: to });
       this.apply(logs, addresses);
       // advance only after a whole chunk is applied, so a failure retries that chunk next time
       this.scannedTo = to;
       from = to + 1n;
+      advanced = true;
+      this.persist();
     }
     this.refreshedAt = this.now();
   }

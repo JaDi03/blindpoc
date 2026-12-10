@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { encodeAbiParameters, encodeEventTopics, type Hex, type Log } from "viem";
-import { ArcIndex, INDEXED_EVENTS, type ArcLogSource } from "../src/server/chain/arc-index.ts";
+import { ArcIndex, INDEXED_EVENTS, type ArcIndexStore, type ArcLogSource } from "../src/server/chain/arc-index.ts";
 
 const POOL: Hex = "0x00000000000000000000000000000000000000a1";
 const EVALUATOR: Hex = "0x00000000000000000000000000000000000000b2";
@@ -130,7 +130,7 @@ void describe("ArcIndex", () => {
   void it("refreshes at most once per interval and shares a refresh between callers", async () => {
     let clock = 0;
     const { source, state } = fakeSource([poolCreated(101n, 1n)], 105n);
-    const index = new ArcIndex(source, config, () => clock);
+    const index = new ArcIndex(source, config, { now: () => clock });
     await Promise.all([index.refresh(), index.refresh(), index.refresh()]);
     assert.equal(state.calls, 2, "one head read and one chunk for three callers");
     clock = 10_000;
@@ -145,7 +145,7 @@ void describe("ArcIndex", () => {
   void it("keeps what it read and retries a failed chunk on the next refresh", async () => {
     let clock = 0;
     const { source, state } = fakeSource([poolCreated(101n, 1n), poolCreated(115n, 2n)], 119n);
-    const index = new ArcIndex(source, config, () => clock);
+    const index = new ArcIndex(source, config, { now: () => clock });
     state.failAt = 115n;
     await assert.rejects(index.refresh(), /rpc down/);
     assert.equal(index.snapshot().scannedTo, 109n);
@@ -155,5 +155,102 @@ void describe("ArcIndex", () => {
     const snapshot = await index.refresh();
     assert.deepEqual([...snapshot.pools.keys()], ["1", "2"]);
     assert.deepEqual(state.ranges.at(-1), [110n, 119n]);
+  });
+});
+
+function memoryStore(initial: string | null = null) {
+  const store = { text: initial, saves: 0, failWrites: false };
+  const api: ArcIndexStore = {
+    load: () => store.text,
+    save: (text) => {
+      if (store.failWrites) throw new Error("disk full");
+      store.saves += 1;
+      store.text = text;
+    },
+  };
+  return { api, store };
+}
+
+void describe("ArcIndex saved between restarts", () => {
+  const events = (): Log[] => [
+    poolCreated(101n, 1n),
+    log(POOL, 105n, "EntryOpened", { poolId: 1n, jobId: 7n, whitehat: HACKER }),
+    log(EVALUATOR, 112n, "Verdict", { jobId: 7n, pass: true, verdictHash: `0x${"cc".repeat(32)}` }),
+  ];
+
+  void it("saves after each chunk and a restart reads only the blocks after the saved one", async () => {
+    const { api, store } = memoryStore();
+    const first = fakeSource(events(), 125n);
+    await new ArcIndex(first.source, config, { store: api }).refresh();
+    assert.equal(store.saves, 3, "one save per chunk");
+
+    const second = fakeSource(events(), 130n);
+    const snapshot = await new ArcIndex(second.source, config, { store: api }).refresh();
+    assert.deepEqual(second.state.ranges, [[126n, 130n]], "no re-read of saved blocks");
+    assert.equal(snapshot.pools.get("1")?.owner, OWNER);
+    assert.equal(snapshot.pools.get("1")?.bond, 1n, "bigints survive the file");
+    assert.equal(snapshot.entries.get("7")?.jobId, 7n);
+    assert.equal(snapshot.jobs.get("7")?.verdict?.pass, true);
+    assert.equal(snapshot.jobs.get("7")?.verdict?.blockNumber, 112n);
+  });
+
+  void it("starts from scratch when the saved index is of other contracts or another start block", async () => {
+    const { api } = memoryStore();
+    await new ArcIndex(fakeSource(events(), 125n).source, config, { store: api }).refresh();
+
+    const otherPool = fakeSource(events(), 125n);
+    await new ArcIndex(otherPool.source, { ...config, bountyPoolAddress: HACKER }, { store: api }).refresh();
+    assert.deepEqual(otherPool.state.ranges[0], [100n, 109n]);
+
+    const { api: api2 } = memoryStore();
+    await new ArcIndex(fakeSource(events(), 125n).source, config, { store: api2 }).refresh();
+    const otherStart = fakeSource(events(), 125n);
+    await new ArcIndex(otherStart.source, { ...config, startBlock: 90n }, { store: api2 }).refresh();
+    assert.deepEqual(otherStart.state.ranges[0], [90n, 99n]);
+  });
+
+  void it("ignores a corrupt or malformed file and never turns event text into numbers", async () => {
+    for (const text of ["{not json", "null", '{"key":"x"}', "[]"]) {
+      const { source, state } = fakeSource(events(), 105n);
+      const snapshot = await new ArcIndex(source, config, { store: memoryStore(text).api }).refresh();
+      assert.deepEqual(state.ranges[0], [100n, 105n], `rebuilt from the start for ${text}`);
+      assert.equal(snapshot.pools.get("1")?.owner, OWNER);
+    }
+
+    const { api } = memoryStore();
+    const tricky = log(POOL, 101n, "PoolCreated", {
+      poolId: 1n,
+      owner: OWNER,
+      specHash: `0x${"aa".repeat(32)}`,
+      specUri: '{"$bigint":"5"}',
+      payout: 1n,
+      maxWinners: 1n,
+      endTime: 1n,
+      jobDuration: 1n,
+      bond: 1n,
+      evaluationFee: 0n,
+      feeBudget: 0n,
+    });
+    await new ArcIndex(fakeSource([tricky], 105n).source, config, { store: api }).refresh();
+    const restored = await new ArcIndex(fakeSource([], 105n).source, config, { store: api }).refresh();
+    assert.equal(restored.pools.get("1")?.specUri, '{"$bigint":"5"}');
+  });
+
+  void it("waits between chunks of one refresh, never before the first", async () => {
+    const waits: number[] = [];
+    const sleep = (ms: number) => {
+      waits.push(ms);
+      return Promise.resolve();
+    };
+    await new ArcIndex(fakeSource(events(), 125n).source, { ...config, rangePauseMs: 250 }, { sleep }).refresh();
+    assert.deepEqual(waits, [250, 250], "three chunks, two pauses");
+  });
+
+  void it("keeps working in memory when the file cannot be written", async () => {
+    const { api, store } = memoryStore();
+    store.failWrites = true;
+    const snapshot = await new ArcIndex(fakeSource(events(), 125n).source, config, { store: api }).refresh();
+    assert.equal(snapshot.scannedTo, 125n);
+    assert.equal(snapshot.pools.get("1")?.owner, OWNER);
   });
 });

@@ -9,6 +9,7 @@ import type { OwnerReadSettings } from "../../lib/owner-read.ts";
 import { MAX_SOURCE_BUNDLE_BYTES } from "../../lib/source-bundle.ts";
 import { decodeSponsorKey } from "../submit/chain.ts";
 import { ArcIndex } from "./arc-index.ts";
+import { FileArcIndexStore } from "./index-store.ts";
 import { isRecord, moveBytes, normalizeMoveType, unwrapMoveOption, walrusBlobIdFromBytes } from "./move-json.ts";
 import { SourceBundles } from "./source-bundles.ts";
 import { VerdictRecords } from "./verdict-records.ts";
@@ -16,6 +17,11 @@ import { ChainViews, type BoxState } from "./views.ts";
 
 /** Shortest time between two Arc log scans, shared by every visitor of this server. */
 const INDEX_MIN_REFRESH_MS = 15_000;
+/** Wait between log reads of one catch-up; the public Arc RPC answers a burst of them with 429. */
+const INDEX_RANGE_PAUSE_MS = 250;
+/** Retries of an Arc read answered with 429; viem doubles the wait each time (0.2 s up to 3.2 s, 6.2 s in all). */
+const ARC_RETRY_COUNT = 5;
+const ARC_RETRY_DELAY_MS = 200;
 /** Largest spec the web reads; the same cap the runner enforces on a spec (`MAX_SPEC_BYTES`). */
 const SPEC_READ_LIMIT_BYTES = 256 * 1024;
 const BLOB_READ_TIMEOUT_MS = 15_000;
@@ -73,7 +79,11 @@ function create(): ChainServices {
     nativeCurrency: { name: "USDC", symbol: "USDC", decimals: 18 },
     rpcUrls: { default: { http: [env.arc.rpcUrl] } },
   });
-  const arcPublic = createPublicClient({ chain: arcChain, transport: http(env.arc.rpcUrl) });
+  const arcPublic = createPublicClient({
+    chain: arcChain,
+    transport: http(env.arc.rpcUrl, { retryCount: ARC_RETRY_COUNT, retryDelay: ARC_RETRY_DELAY_MS }),
+  });
+  const indexPath = process.env.ARC_INDEX_STATE_PATH?.trim();
   const arcRead = new ArcReadClient(arcPublic as unknown as ArcPublicClientLike, env.arc);
   const index = new ArcIndex(
     {
@@ -87,7 +97,9 @@ function create(): ChainServices {
       startBlock,
       maxLogBlockRange: env.arc.maxLogBlockRange,
       minRefreshMs: INDEX_MIN_REFRESH_MS,
+      rangePauseMs: INDEX_RANGE_PAUSE_MS,
     },
+    { store: new FileArcIndexStore(indexPath === undefined || indexPath === "" ? "./.data/arc-index.json" : indexPath) },
   );
 
   const sui = new SuiGrpcClient({ network: env.sui.network, baseUrl: env.sui.grpcUrl });
