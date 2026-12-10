@@ -5,6 +5,7 @@ import { WalrusClient } from "@mysten/walrus";
 import { decodeSponsorKey } from "../submit/chain.ts";
 import { SubmitError } from "../submit/errors.ts";
 import { sponsorWalrusLock } from "../sponsor-lock.ts";
+import { resetWalrusOnFailure } from "../walrus-reset.ts";
 import { DEFAULT_SPEC_PUBLISH_LIMITS, SPEC_BLOB_EPOCHS, SpecPublishService } from "./spec-service.ts";
 import { FileSpecPublishStateStore } from "./state.ts";
 
@@ -39,13 +40,15 @@ function create(): SpecPublishService {
     {
       async publish(bytes) {
         // the sponsor owns the blob and nobody can delete it before it expires
-        const { blobId } = await walrus.writeBlob({
-          blob: bytes,
-          deletable: false,
-          epochs: SPEC_BLOB_EPOCHS,
-          signer: sponsor,
-          signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
-        });
+        const { blobId } = await resetWalrusOnFailure(walrus, () =>
+          walrus.writeBlob({
+            blob: bytes,
+            deletable: false,
+            epochs: SPEC_BLOB_EPOCHS,
+            signer: sponsor,
+            signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+          }),
+        );
         return { blobId };
       },
     },

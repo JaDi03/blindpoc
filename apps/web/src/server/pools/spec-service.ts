@@ -147,7 +147,7 @@ export class SpecPublishService {
       try {
         ({ blobId } = await this.walrusLock.run(() => this.publisher.publish(built.specBytes)));
       } catch (err) {
-        console.error("pool spec upload failed", err instanceof Error ? err.name : "unknown");
+        console.error("pool spec upload failed:", err instanceof Error ? err.message : "unknown error");
         throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the spec; try again in a moment");
       }
       const published: PublishedSpec = {
@@ -203,7 +203,7 @@ export class SpecPublishService {
       try {
         ({ blobId } = await this.walrusLock.run(() => this.publisher.publish(new TextEncoder().encode(sourcesJson))));
       } catch (err) {
-        console.error("pool sources upload failed", err instanceof Error ? err.name : "unknown");
+        console.error("pool sources upload failed:", err instanceof Error ? err.message : "unknown error");
         throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the source code; try again in a moment");
       }
       const published: PublishedSources = { specHash: built.specHash, blobId, epochs: SPEC_BLOB_EPOCHS };

@@ -17,6 +17,7 @@ import { Transaction } from "@mysten/sui/transactions";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
 import { WalrusClient, WalrusClientError } from "@mysten/walrus";
 import { createPublicClient, defineChain, http, type Hex } from "viem";
+import { resetWalrusOnFailure } from "../walrus-reset.ts";
 import { SubmitError } from "./errors.ts";
 import type { ExecutedTx, PocBoxView, SubmitChain, SubmittedJob } from "./service.ts";
 
@@ -180,7 +181,7 @@ export async function createSubmitChain(config: SubmitChainConfig): Promise<Subm
       };
     },
 
-    async storeBlob({ ciphertext, owner, resume, onStep, signal }) {
+    storeBlob: ({ ciphertext, owner, resume, onStep, signal }) => resetWalrusOnFailure(walrus, async () => {
       if (resume?.step === "uploaded") return resume;
       const flow = walrus.writeBlobFlow({ blob: ciphertext, ...(resume === undefined ? {} : { resume }) });
       let encoded: Awaited<ReturnType<typeof flow.encode>>;
@@ -232,7 +233,7 @@ export async function createSubmitChain(config: SubmitChainConfig): Promise<Subm
       };
       onStep(step);
       return step;
-    },
+    }),
 
     async buildFinalizeTx({ sender, boxId, jobId, uploaded }) {
       const certificate = WalrusCertificate.fromBase64(uploaded.certificate);
