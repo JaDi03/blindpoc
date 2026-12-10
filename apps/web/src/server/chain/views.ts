@@ -72,6 +72,8 @@ export interface JobSummary {
   readonly jobId: string;
   readonly poolId: string;
   readonly whitehat: Hex;
+  /** Bond the whitehat locked, in USDC base units. */
+  readonly bond: bigint;
   readonly opened: ChainRef;
   readonly status: JobStatusName;
   readonly deliverable: Hex;
@@ -240,12 +242,15 @@ export class ChainViews {
     const key = jobId.toString();
     const entry = snapshot.entries.get(key);
     if (entry === undefined) throw new Error(`job ${key} is not one of our entries`);
+    const indexedPool = snapshot.pools.get(entry.poolId.toString());
+    if (indexedPool === undefined) throw new Error(`bounty ${entry.poolId.toString()} of job ${key} is not indexed`);
     const events = snapshot.jobs.get(key) ?? {};
     const job = await this.liveJob(snapshot, jobId);
     return {
       jobId: key,
       poolId: entry.poolId.toString(),
       whitehat: entry.whitehat,
+      bond: indexedPool.bond,
       opened: { txHash: entry.txHash, blockNumber: entry.blockNumber },
       status: statusName(job.status),
       deliverable: job.deliverable,

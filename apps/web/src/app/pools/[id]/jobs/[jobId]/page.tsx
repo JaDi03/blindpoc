@@ -56,11 +56,11 @@ export default async function JobPage({ params }: JobPageProps) {
   const { id, jobId } = await params;
   if (!ID.test(id) || !ID.test(jobId)) notFound();
 
-  let data: { job: JobDetail; enclave: EnclaveView } | null;
+  let data: { job: JobDetail; enclave: EnclaveView; decimals: number } | null;
   try {
     const views = chainViews();
     const job = await views.getJob(BigInt(jobId));
-    data = job?.poolId === id ? { job, enclave: await views.enclave() } : null;
+    data = job?.poolId === id ? { job, enclave: await views.enclave(), decimals: await views.usdcDecimals() } : null;
   } catch (err) {
     return (
       <div className="pageStack">
@@ -70,7 +70,7 @@ export default async function JobPage({ params }: JobPageProps) {
     );
   }
   if (data === null) notFound();
-  const { job, enclave } = data;
+  const { job, enclave, decimals } = data;
   const box = job.box;
   const attested = enclave.status === "verified" ? enclave.identity : null;
   const boxBoundToEnclave = box !== null && attested !== null && sameSuiAddress(box.enclave, attested.enclaveSuiAddress);
@@ -80,7 +80,7 @@ export default async function JobPage({ params }: JobPageProps) {
       <div className={styles.head}>
         <Link href={`/pools/${id}`}>Bounty #{id}</Link>
         <h1>Job #{job.jobId}</h1>
-        <p className={styles.state}>{jobStateText(job)}</p>
+        <p className={styles.state}>{jobStateText(job, decimals)}</p>
       </div>
 
       <section aria-labelledby="timeline" className={styles.section}>

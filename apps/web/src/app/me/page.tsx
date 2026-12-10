@@ -59,7 +59,7 @@ export default async function MePage({ searchParams }: MePageProps) {
                     <li key={job.jobId} className={styles.job}>
                       <Link href={`/pools/${job.poolId}/jobs/${job.jobId}`}>Job #{job.jobId}</Link>
                       <span>Bounty #{job.poolId}</span>
-                      <span>{jobStateText(job)}</span>
+                      <span>{jobStateText(job, data.decimals, true)}</span>
                     </li>
                   ))}
                 </ul>

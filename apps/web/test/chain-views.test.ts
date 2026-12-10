@@ -50,6 +50,7 @@ function setup(jobEvents: IndexedJobEvents = {}) {
     owner: OWNER,
     specHash: `0x${"aa".repeat(32)}`,
     specUri: "walrus://spec",
+    bond: 5_000_000n,
     txHash: TX,
     blockNumber: 10n,
   };

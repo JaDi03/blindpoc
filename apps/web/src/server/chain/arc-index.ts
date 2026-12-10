@@ -20,6 +20,8 @@ export interface IndexedPool extends ChainRef {
   readonly owner: Hex;
   readonly specHash: Hex;
   readonly specUri: string;
+  /** Bond each submission locks; fixed when the bounty is created. */
+  readonly bond: bigint;
 }
 
 export interface IndexedEntry extends ChainRef {
@@ -154,6 +156,7 @@ export class ArcIndex {
             owner: ev.args.owner.toLowerCase() as Hex,
             specHash: ev.args.specHash.toLowerCase() as Hex,
             specUri: ev.args.specUri,
+            bond: ev.args.bond,
           });
           break;
         case "EntryOpened":

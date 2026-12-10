@@ -182,6 +182,120 @@
   font-weight: 600;
 }
 
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-subtle);
+}
+
+.step > button {
+  align-self: flex-start;
+}
+
+.stepTitle {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field select {
+  font: inherit;
+  max-inline-size: 100%;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+.wide {
+  font: inherit;
+  inline-size: 100%;
+  max-inline-size: 36rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+/* a file input styled as a button: the label is the button, the input stays reachable by keyboard */
+label.secondary {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+label.secondary:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+label.secondary:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.hiddenInput {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.tryResult {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  overflow-x: auto;
+}
+
+.tryBroken {
+  background-color: var(--color-pass-bg);
+  color: var(--color-pass-fg);
+}
+
+.tryKept {
+  background-color: var(--color-fail-bg);
+  color: var(--color-fail-fg);
+}
+
+.tryTable {
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.tryTable th,
+.tryTable td {
+  text-align: start;
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+}
+
+.tryTrace {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: 0.875rem;
+}
+
 @media (max-width: 30rem) {
   .facts {
     grid-template-columns: 1fr;

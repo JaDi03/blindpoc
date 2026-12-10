@@ -1,7 +1,8 @@
 "use client";
 
-import { buildPoc } from "@blindpoc/core/browser";
+import { buildPoc, type PocStep } from "@blindpoc/core/browser";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { formatUnits } from "viem";
 import { WagmiProvider, useConnect, useConnection, useConnectors, useDisconnect } from "wagmi";
@@ -23,15 +24,26 @@ import {
   type SubmitResult,
 } from "./submit-flow.ts";
 import { wagmiConfig } from "../../lib/wagmi-config.ts";
+import { PocForm, type PocFormCode, type PocFormResult } from "./PocForm.tsx";
+import { FoundryDownload } from "./FoundryDownload.tsx";
+import { TryPoc } from "./TryPoc.tsx";
 import styles from "./Submit.module.css";
 
 const queryClient = new QueryClient();
 
-export function SubmitClient({ initialPoolId }: { initialPoolId: string | null }) {
+interface SubmitClientProps {
+  readonly initialPoolId: string | null;
+  /** The bounty's rules JSON, verified against its hash on Arc; null when they could not be read. */
+  readonly rules: string | null;
+  /** The bounty's verified rules and ABIs; null when it published no source code. */
+  readonly code: PocFormCode | null;
+}
+
+export function SubmitClient(props: SubmitClientProps) {
   return (
     <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
-        <SubmitForm initialPoolId={initialPoolId} />
+        <SubmitForm {...props} />
       </QueryClientProvider>
     </WagmiProvider>
   );
@@ -56,7 +68,10 @@ function formatUsdc(amount: bigint, decimals: number): string {
   return `${formatUnits(amount, decimals)} USDC`;
 }
 
-function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
+function SubmitForm({ initialPoolId, rules, code }: SubmitClientProps) {
+  const router = useRouter();
+  const [mode, setMode] = useState<"form" | "json">(code === null ? "json" : "form");
+  const [formResult, setFormResult] = useState<PocFormResult>({ steps: null, error: null });
   const connection = useConnection();
   const connectors = useConnectors();
   const connect = useConnect();
@@ -100,6 +115,11 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
     load
       .then((found) => {
         if (cancelled) return;
+        // the server reads a bounty's code only for the bounty named in the address
+        if (requestedPool === null && found !== null) {
+          router.replace(`/submit?pool=${found.id.toString()}`);
+          return;
+        }
         setPool(found);
         if (found !== null) setPoolInput(found.id.toString());
       })
@@ -112,7 +132,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [publicConfig, requestedPool, account]);
+  }, [publicConfig, requestedPool, account, router]);
 
   // leaving mid-run would drop the temporary key the last steps need
   useEffect(() => {
@@ -126,31 +146,30 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
     };
   }, [running]);
 
-  const exploitCheck = useMemo((): { error: string | null; steps: ReturnType<typeof parseStepsJson> | null } => {
-    if (exploitText.trim() === "") return { error: null, steps: null };
+  const exploitCheck = useMemo((): { error: string | null; steps: readonly PocStep[] | null } => {
     try {
-      const steps = parseStepsJson(exploitText);
+      let steps: readonly PocStep[];
+      if (mode === "form") {
+        if (formResult.steps === null) return { error: null, steps: null };
+        steps = formResult.steps;
+      } else {
+        if (exploitText.trim() === "") return { error: null, steps: null };
+        steps = parseStepsJson(exploitText);
+      }
       if (pool !== null) buildPoc(pool.specHash, steps);
       return { error: null, steps };
     } catch (err) {
       return { error: err instanceof Error ? err.message : "The PoC is not valid.", steps: null };
     }
-  }, [exploitText, pool]);
+  }, [mode, formResult, exploitText, pool]);
 
-  async function changePool() {
-    if (publicConfig === null || !/^[1-9][0-9]{0,18}$/.test(poolInput)) {
+  function changePool() {
+    if (!/^[1-9][0-9]{0,18}$/.test(poolInput)) {
       setPoolError("Enter a bounty number, for example 1.");
       return;
     }
     setPoolError(null);
-    setPoolLoading(true);
-    try {
-      setPool(await readPool(wagmiConfig, publicConfig.arc, BigInt(poolInput), account));
-    } catch {
-      setPoolError("Could not read that bounty from Arc.");
-    } finally {
-      setPoolLoading(false);
-    }
+    router.push(`/submit?pool=${poolInput}`);
   }
 
   async function loadFile(event: ChangeEvent<HTMLInputElement>) {
@@ -205,11 +224,14 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
       ? null
       : account === undefined
         ? "Connect your wallet to continue."
-        : pool?.closedReason !== null
+        : pool === null
           ? "Choose a bounty that is open."
-          : exploitCheck.steps === null
-            ? "Paste or choose the PoC to continue."
-            : null;
+          : (pool.closedReason ??
+            (exploitCheck.steps === null
+              ? mode === "form"
+                ? "Add the steps of your PoC to continue."
+                : "Paste or choose the PoC to continue."
+              : null));
 
   if (configError !== null) {
     return (
@@ -336,7 +358,7 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
             }}
             disabled={running || lockedSession}
           />
-          <button type="button" className={styles.secondary} onClick={() => void changePool()} disabled={running || lockedSession}>
+          <button type="button" className={styles.secondary} onClick={changePool} disabled={running || lockedSession}>
             Show bounty
           </button>
         </div>
@@ -352,39 +374,82 @@ function SubmitForm({ initialPoolId }: { initialPoolId: string | null }) {
           PoC
         </h2>
         <p className={styles.muted}>
-          Paste the steps as JSON, or choose a file. It is encrypted in this browser; nobody reads it before the evaluator
-          runs it.
+          It is encrypted in this browser; nobody reads it before the evaluator runs it. Read the bounty&apos;s code on
+          its page first.
         </p>
-        <textarea
-          aria-label="PoC steps as JSON"
-          className={styles.textarea}
-          rows={10}
-          spellCheck={false}
-          placeholder='{ "steps": [{ "caller": "attacker", "to": "vault", "data": "0x…", "value": "0" }] }'
-          value={exploitText}
-          onChange={(event) => {
-            setExploitText(event.target.value);
-          }}
-          disabled={running || lockedSession}
-        />
-        <div className={styles.row}>
-          <label htmlFor="exploit-file" className={styles.label}>
-            Or choose a JSON file
-          </label>
-          <input
-            id="exploit-file"
-            className={styles.file}
-            type="file"
-            accept="application/json,.json"
-            onChange={(event) => void loadFile(event)}
-            disabled={running || lockedSession}
-          />
-        </div>
+        {code === null ? (
+          pool !== null ? (
+            <p className={styles.muted}>This bounty did not publish its source code, so the steps can only be pasted as JSON.</p>
+          ) : null
+        ) : (
+          <fieldset className={styles.modes} disabled={running || lockedSession}>
+            <legend className={styles.label}>How to write it</legend>
+            <label>
+              <input
+                type="radio"
+                name="poc-mode"
+                checked={mode === "form"}
+                onChange={() => {
+                  setMode("form");
+                }}
+              />{" "}
+              Step by step
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="poc-mode"
+                checked={mode === "json"}
+                onChange={() => {
+                  setMode("json");
+                }}
+              />{" "}
+              Paste JSON (advanced)
+            </label>
+          </fieldset>
+        )}
+        {code !== null && mode === "form" ? (
+          <PocForm code={code} disabled={running || lockedSession} onChange={setFormResult} />
+        ) : (
+          <>
+            <textarea
+              aria-label="PoC steps as JSON"
+              className={styles.textarea}
+              rows={10}
+              spellCheck={false}
+              placeholder='{ "steps": [{ "caller": "attacker", "to": "vault", "data": "0x…", "value": "0" }] }'
+              value={exploitText}
+              onChange={(event) => {
+                setExploitText(event.target.value);
+              }}
+              disabled={running || lockedSession}
+            />
+            <div className={styles.row}>
+              <label htmlFor="exploit-file" className={styles.label}>
+                Or choose a JSON file
+              </label>
+              <input
+                id="exploit-file"
+                className={styles.file}
+                type="file"
+                accept="application/json,.json"
+                onChange={(event) => void loadFile(event)}
+                disabled={running || lockedSession}
+              />
+            </div>
+          </>
+        )}
         {exploitCheck.error !== null && (
           <p className={styles.error} role="alert">
             {exploitCheck.error}
           </p>
         )}
+        {rules !== null && pool !== null ? (
+          <>
+            <TryPoc specJson={rules} specHash={pool.specHash} steps={exploitCheck.steps} disabled={running || lockedSession} />
+            <FoundryDownload poolId={pool.id.toString()} specJson={rules} steps={exploitCheck.steps} sources={code?.files ?? []} />
+          </>
+        ) : null}
       </section>
 
       <section className={styles.panel} aria-labelledby="send-heading">

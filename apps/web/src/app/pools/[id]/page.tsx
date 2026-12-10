@@ -8,9 +8,12 @@ import { buildArcAddressUrl, buildArcTxUrl, buildWalrusBlobUrl } from "../../../
 import { formatUnixTime, formatUsdc, shortAddress } from "../../../lib/format.ts";
 import { jobStateText } from "../../../lib/job-state.ts";
 import { cx } from "../../../lib/cx.ts";
+import type { Hex } from "viem";
+import { readBountyCode } from "../../../server/chain/bounty-code.ts";
 import { chainViews, publicArcAddresses } from "../../../server/chain/instance.ts";
 import type { SpecView } from "../../../server/chain/views.ts";
 import { PoolActions } from "./PoolActions.tsx";
+import { SourceCode, type SourceCodeView } from "./SourceCode.tsx";
 import styles from "./Pool.module.css";
 
 export const dynamic = "force-dynamic";
@@ -49,6 +52,13 @@ function readableJson(text: string): string {
   }
 }
 
+async function readSourceCode(specText: string | null, specHash: Hex): Promise<{ code: SourceCodeView; scope: readonly string[] }> {
+  const found = await readBountyCode(specText, specHash);
+  if (found.status === "no-rules" || found.status === "old-rules") return { code: found, scope: [] };
+  const code: SourceCodeView = found.status === "verified" ? { status: "verified", contracts: found.contracts } : { status: found.status };
+  return { code, scope: found.spec.scope };
+}
+
 export default async function PoolPage({ params }: PoolPageProps) {
   const { id } = await params;
   if (!/^[1-9][0-9]{0,18}$/.test(id)) notFound();
@@ -57,14 +67,12 @@ export default async function PoolPage({ params }: PoolPageProps) {
   try {
     const views = chainViews();
     const found = await views.getPool(BigInt(id));
-    data =
-      found === null
-        ? null
-        : {
-            ...found,
-            decimals: await views.usdcDecimals(),
-            spec: await views.getSpec(found.pool.specUri, found.pool.specHash),
-          };
+    if (found === null) {
+      data = null;
+    } else {
+      const spec = await views.getSpec(found.pool.specUri, found.pool.specHash);
+      data = { ...found, decimals: await views.usdcDecimals(), spec, ...(await readSourceCode(spec.text, found.pool.specHash)) };
+    }
   } catch (err) {
     return (
       <div className="pageStack">
@@ -74,7 +82,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
     );
   }
   if (data === null) notFound();
-  const { pool, jobs, decimals, spec } = data;
+  const { pool, jobs, decimals, spec, code, scope } = data;
   const canSubmit = pool.acceptsSubmissions && spec.status === "verified";
   const slotsLeft = Math.max(pool.maxWinners - pool.winners - pool.active, 0);
 
@@ -117,6 +125,11 @@ export default async function PoolPage({ params }: PoolPageProps) {
             />
           </dd>
         </dl>
+      </section>
+
+      <section aria-labelledby="code" className={styles.section}>
+        <h2 id="code">Code</h2>
+        <SourceCode view={code} scope={scope} />
       </section>
 
       <section aria-labelledby="manage" className={styles.section}>
@@ -165,7 +178,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
             {jobs.map((job) => (
               <li key={job.jobId} className={styles.job}>
                 <Link href={`/pools/${pool.poolId}/jobs/${job.jobId}`}>Job #{job.jobId}</Link>
-                <span>{jobStateText(job)}</span>
+                <span>{jobStateText(job, decimals)}</span>
                 <span className={cx("mono", styles.muted)} title={job.whitehat}>
                   by {shortAddress(job.whitehat)}
                 </span>
