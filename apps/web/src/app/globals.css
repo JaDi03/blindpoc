@@ -4,13 +4,28 @@
   --neutral-50: #f4f4f2;
   --neutral-200: #d4d4d0;
   --neutral-600: #525252;
-  --neutral-950: #111111;
-  --accent-700: #0b46c4;
-  --accent-800: #083391;
+  --neutral-950: #141210;
+  --accent-700: #b84300;
+  --accent-800: #8a3200;
   --pass-700: #126336;
   --pass-50: #ebf7f0;
   --fail-700: #b41919;
   --fail-50: #fdecec;
+
+  /* Dark theme primitives */
+  --ink-950: #141210;
+  --ink-900: #1e1b18;
+  --ink-700: #3a3631;
+  --ink-300: #a8a29a;
+  --ink-50: #f7f5f0;
+  --brand-500: #f25c05;
+  --brand-400: #ff8a3d;
+  --pass-dark-fg: #5cc98a;
+  --pass-dark-bg: #12261a;
+  --fail-dark-fg: #ff7b7b;
+  --fail-dark-bg: #2a1414;
+
+  color-scheme: light dark;
 
   /* Semantic color tokens */
   --color-bg-page: var(--neutral-0);
@@ -43,6 +58,25 @@
   /* Borders */
   --border-strong: 2px solid var(--color-border-strong);
   --border-subtle: 1px solid var(--color-border-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg-page: var(--ink-950);
+    --color-bg-surface: var(--ink-900);
+    --color-border-strong: var(--ink-50);
+    --color-border-subtle: var(--ink-700);
+    --color-text-primary: var(--ink-50);
+    --color-text-secondary: var(--ink-300);
+    --color-accent-solid: var(--brand-500);
+    --color-accent-hover: var(--brand-400);
+    --color-accent-fg: var(--ink-950);
+    --color-pass-fg: var(--pass-dark-fg);
+    --color-pass-bg: var(--pass-dark-bg);
+    --color-fail-fg: var(--fail-dark-fg);
+    --color-fail-bg: var(--fail-dark-bg);
+    --color-focus: var(--brand-500);
+  }
 }
 
 *,

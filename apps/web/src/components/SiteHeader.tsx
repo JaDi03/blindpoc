@@ -24,7 +24,10 @@ export function SiteHeader() {
     <header className={styles.header}>
       <div className={styles.inner}>
         <Link href="/" className={styles.brand}>
-          BlindPoC
+          <picture>
+            <source srcSet="/brand/logo-dark.svg" media="(prefers-color-scheme: dark)" />
+            <img src="/brand/logo-light.svg" alt="BlindPoC" width={98} height={28} className={styles.logo} />
+          </picture>
         </Link>
         <nav aria-label="Primary" className={styles.nav}>
           {NAV_ITEMS.map((item) => {

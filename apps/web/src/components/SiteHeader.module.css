@@ -16,15 +16,14 @@
 }
 
 .brand {
-  font-size: 1.125rem;
-  font-weight: 700;
-  color: var(--color-text-primary);
-  text-decoration: none;
-  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
 }
 
-.brand:hover {
-  color: var(--color-accent-solid);
+.logo {
+  display: block;
+  block-size: 1.75rem;
+  inline-size: auto;
 }
 
 .nav {
