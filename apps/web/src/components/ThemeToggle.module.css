@@ -1,0 +1,30 @@
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  padding: 0;
+  border: var(--border-subtle);
+  background-color: transparent;
+  color: var(--color-text-primary);
+}
+
+.toggle:hover:not(:disabled) {
+  color: var(--color-accent-solid);
+  border-color: var(--color-accent-solid);
+}
+
+.toggle:disabled {
+  cursor: default;
+}
+
+.icon {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

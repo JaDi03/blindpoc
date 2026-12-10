@@ -60,8 +60,32 @@
   --border-subtle: 1px solid var(--color-border-subtle);
 }
 
+/* a saved choice sets data-theme; without one the system setting decides */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg-page: var(--ink-950);
+  --color-bg-surface: var(--ink-900);
+  --color-border-strong: var(--ink-50);
+  --color-border-subtle: var(--ink-700);
+  --color-text-primary: var(--ink-50);
+  --color-text-secondary: var(--ink-300);
+  --color-accent-solid: var(--brand-500);
+  --color-accent-hover: var(--brand-400);
+  --color-accent-fg: var(--ink-950);
+  --color-pass-fg: var(--pass-dark-fg);
+  --color-pass-bg: var(--pass-dark-bg);
+  --color-fail-fg: var(--fail-dark-fg);
+  --color-fail-bg: var(--fail-dark-bg);
+  --color-focus: var(--brand-500);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --color-bg-page: var(--ink-950);
     --color-bg-surface: var(--ink-900);
     --color-border-strong: var(--ink-50);

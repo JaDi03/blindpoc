@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cx } from "../lib/cx.ts";
 import styles from "./SiteHeader.module.css";
+import { ThemeToggle } from "./ThemeToggle.tsx";
 
 // each zone stays highlighted on the pages of its own path
 const NAV_ITEMS = [
@@ -24,10 +25,9 @@ export function SiteHeader() {
     <header className={styles.header}>
       <div className={styles.inner}>
         <Link href="/" className={styles.brand}>
-          <picture>
-            <source srcSet="/brand/logo-dark.svg" media="(prefers-color-scheme: dark)" />
-            <img src="/brand/logo-light.svg" alt="BlindPoC" width={98} height={28} className={styles.logo} />
-          </picture>
+          {/* CSS shows the one that matches the theme in use */}
+          <img src="/brand/logo-light.svg" alt="BlindPoC" width={140} height={40} className={cx(styles.logo, styles.logoLight)} />
+          <img src="/brand/logo-dark.svg" alt="BlindPoC" width={140} height={40} className={cx(styles.logo, styles.logoDark)} />
         </Link>
         <nav aria-label="Primary" className={styles.nav}>
           {NAV_ITEMS.map((item) => {
@@ -48,6 +48,9 @@ export function SiteHeader() {
             );
           })}
         </nav>
+        <div className={styles.tools}>
+          <ThemeToggle />
+        </div>
       </div>
     </header>
   );
