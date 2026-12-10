@@ -1,5 +1,4 @@
-import { connectSources } from "./src/config/public-network.mjs";
-
+// the Content-Security-Policy is set per request in src/proxy.ts, with a fresh nonce
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -18,10 +17,6 @@ const nextConfig = {
           {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
-          },
-          {
-            key: "Content-Security-Policy",
-            value: `default-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ${connectSources().join(" ")}`,
           },
         ],
       },
