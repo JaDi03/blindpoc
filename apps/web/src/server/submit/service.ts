@@ -262,6 +262,8 @@ export class SubmitService {
         });
       } catch (err) {
         if (err instanceof SubmitError) throw err;
+        // the operator needs the cause; the researcher only gets the generic retry message
+        console.error("walrus store failed:", err instanceof Error ? err.message : "unknown error");
         throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the PoC; retry with the same file");
       }
 

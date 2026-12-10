@@ -183,8 +183,9 @@ export async function createSubmitChain(config: SubmitChainConfig): Promise<Subm
     async storeBlob({ ciphertext, owner, resume, onStep, signal }) {
       if (resume?.step === "uploaded") return resume;
       const flow = walrus.writeBlobFlow({ blob: ciphertext, ...(resume === undefined ? {} : { resume }) });
+      let encoded: Awaited<ReturnType<typeof flow.encode>>;
       try {
-        await flow.encode();
+        encoded = await flow.encode();
       } catch (err) {
         if (err instanceof WalrusClientError && err.message.startsWith("Resume blobId mismatch")) {
           throw new SubmitError(409, "different_file", "retry with the same encrypted file as the first attempt");
@@ -193,20 +194,33 @@ export async function createSubmitChain(config: SubmitChainConfig): Promise<Subm
       }
       let digest = resume?.txDigest;
       if (resume === undefined) {
-        const registered = await flow.executeRegister({
-          signer: sponsor,
-          epochs: config.blobEpochs,
-          deletable: false,
-          owner,
-        });
+        // the SDK makes the blob owner the sender; the sponsor must send it so it pays the WAL and the tip
+        const register = flow.register({ epochs: config.blobEpochs, deletable: false, owner });
+        register.setSender(sponsor.toSuiAddress());
+        const executed = await sponsor.signAndExecuteTransaction({ transaction: register, client: sui });
+        if (executed.FailedTransaction) {
+          throw new WalrusClientError(`register blob failed (${executed.FailedTransaction.digest})`);
+        }
+        const registeredDigest = executed.Transaction.digest;
+        const done = await sui.waitForTransaction({ digest: registeredDigest, include: { effects: true } });
+        const created = (done.Transaction ?? done.FailedTransaction).effects.changedObjects
+          .filter((object) => object.idOperation === "Created")
+          .map((object) => object.objectId);
+        const blobType = await walrus.getBlobType();
+        const blob = (await sui.core.getObjects({ objectIds: created })).objects.find(
+          (object) => !(object instanceof Error) && object.type === blobType,
+        );
+        if (blob === undefined || blob instanceof Error) {
+          throw new WalrusClientError(`register blob created no blob (${registeredDigest})`);
+        }
         onStep({
           step: "registered",
-          blobId: registered.blobId,
-          blobObjectId: registered.blobObjectId,
-          txDigest: registered.txDigest,
-          ...(registered.nonce === undefined ? {} : { nonce: registered.nonce }),
+          blobId: encoded.blobId,
+          blobObjectId: blob.objectId,
+          txDigest: registeredDigest,
+          ...(encoded.nonce === undefined ? {} : { nonce: encoded.nonce }),
         });
-        digest = registered.txDigest;
+        digest = registeredDigest;
       }
       const uploaded = await flow.upload({ ...(digest === undefined ? {} : { digest }), signal });
       const step = {
