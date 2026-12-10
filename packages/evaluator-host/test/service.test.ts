@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -619,7 +619,7 @@ function makeIdentity(evmAddress: Hex): VerifiedEnclaveIdentity {
 }
 
 void describe("EvaluatorHostService", () => {
-  void it("completes happy path (pass=true), chunks logs <= 10k, and leaks zero secrets in logs", async () => {
+  void it("completes happy path (pass=true), reads a backlog one 10k range per cycle, and leaks zero secrets in logs", async () => {
     const key = generatePrivateKey();
     const evmAddr = privateKeyToAccount(key).address.toLowerCase() as Hex;
     const enclave = await startFakeEnclave({ pass: true, signingKey: key }, evmAddr);
@@ -697,9 +697,24 @@ void describe("EvaluatorHostService", () => {
       assert.equal(enclave.evalCalls.count, 1);
       assert.deepEqual(chainState.voteTxCalls, [{ jobId: 7n, pass: true }]);
       assert.deepEqual(chainState.releaseTxCalls, [7n]);
-      // 0..15001 scanned in 2 chunks per event type: [0..9999] and [10000..15001]
-      assert.equal(chainState.logRanges.some((r) => r.from === 0n && r.to === 9999n), true);
-      assert.equal(chainState.logRanges.some((r) => r.from === 10_000n && r.to === 15_001n), true);
+      // a backlog is read one range per cycle, and each cycle saves where it ended
+      const savedBlock = async () =>
+        (JSON.parse(await readFile(statePath, "utf8")) as { lastScannedBlock: string }).lastScannedBlock;
+      assert.ok(chainState.logRanges.length > 0);
+      assert.ok(chainState.logRanges.every((r) => r.from === 0n && r.to === 9999n));
+      assert.equal(await savedBlock(), "9999");
+
+      chainState.logRanges.length = 0;
+      await svc.pollOnce();
+      assert.ok(chainState.logRanges.length > 0);
+      assert.ok(chainState.logRanges.every((r) => r.from === 10_000n && r.to === 15_001n));
+      assert.equal(await savedBlock(), "15001");
+
+      chainState.logRanges.length = 0;
+      await svc.pollOnce();
+      assert.deepEqual(chainState.logRanges, []);
+      assert.equal(await savedBlock(), "15001");
+      assert.deepEqual(chainState.voteTxCalls, [{ jobId: 7n, pass: true }]);
 
       const allLogs = lines.join("\n");
       assert.ok(!allLogs.includes(ENCRYPTED_POC_HEX.slice(2)));
