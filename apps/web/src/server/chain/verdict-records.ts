@@ -29,6 +29,8 @@ export const MAX_BLOB_READ_ATTEMPTS = 3;
 
 export interface VerifiedVerdictRecord {
   readonly blobId: string;
+  /** The record exactly as stored on Walrus, so a browser can check it again. */
+  readonly text: string;
   readonly artifact: VerdictArtifact;
   readonly verdict: PublicVerdict;
 }
@@ -72,7 +74,7 @@ export class VerdictRecords {
           chainId: this.config.chainId,
           verifyingContract: this.config.verifyingContract,
         });
-        return { blobId, artifact, verdict };
+        return { blobId, text: new TextDecoder().decode(state.bytes), artifact, verdict };
       } catch (err) {
         if (!(err instanceof VerdictArtifactError)) throw err;
       }

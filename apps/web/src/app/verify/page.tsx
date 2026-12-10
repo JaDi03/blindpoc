@@ -3,9 +3,10 @@ import Link from "next/link";
 import { ChainError } from "../../components/ChainError.tsx";
 import { HashValue } from "../../components/HashValue.tsx";
 import { buildArcAddressUrl, buildArcTxUrl, buildWalrusBlobUrl } from "../../config/network.ts";
-import { chainViews, verdictRecords } from "../../server/chain/instance.ts";
+import { chainViews, publicArcAddresses, verdictRecords } from "../../server/chain/instance.ts";
 import type { VerifiedVerdictRecord } from "../../server/chain/verdict-records.ts";
 import type { EnclaveView, JobDetail } from "../../server/chain/views.ts";
+import { CheckInBrowser } from "./CheckInBrowser.tsx";
 import styles from "./Verify.module.css";
 
 export const dynamic = "force-dynamic";
@@ -82,6 +83,7 @@ function Result({ found }: { found: Found }) {
 
   const settled = job.verdict;
   const attested = enclave.status === "verified" ? enclave.identity.enclaveEvmAddress : null;
+  const arc = publicArcAddresses();
   return (
     <section aria-labelledby="result" className={styles.section}>
       {heading}
@@ -157,6 +159,13 @@ function Result({ found }: { found: Found }) {
                 <summary>Full public record</summary>
                 <pre className={styles.json}>{JSON.stringify(record.verdict, null, 2)}</pre>
               </details>
+            </li>
+            <li>
+              <h3>Check it yourself</h3>
+              <CheckInBrowser
+                record={record.text}
+                arc={{ pass: settled.pass, verdictHash: settled.verdictHash, chainId: arc.chainId, verifyingContract: arc.blindEvaluatorAddress }}
+              />
             </li>
           </>
         )}

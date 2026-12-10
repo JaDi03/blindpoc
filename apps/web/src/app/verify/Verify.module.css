@@ -106,3 +106,40 @@
   background-color: var(--color-bg-surface);
   margin-block-start: var(--space-2);
 }
+
+.browserCheck {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.browserChecks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.checkPass {
+  color: var(--color-pass-fg);
+}
+
+.checkFail {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.checkSkipped {
+  color: var(--color-text-secondary);
+}
+
+.recordText {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  inline-size: 100%;
+  min-block-size: 10rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}

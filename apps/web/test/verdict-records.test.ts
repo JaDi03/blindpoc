@@ -84,6 +84,7 @@ void describe("VerdictRecords", () => {
     const found = await records.forJob(3n, settled);
     assert.equal(found?.blobId, "blob-a");
     assert.equal(found.verdict.pass, true);
+    assert.equal(found.text, new TextDecoder().decode(bytes));
   });
 
   void it("ignores a record for the job that Arc did not settle", async () => {
