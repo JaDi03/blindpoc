@@ -34,6 +34,8 @@ export interface Artifact {
   readonly constructorInputs: readonly AbiParameter[];
   /** Functions that can change state, so setup steps can call them. */
   readonly functions: readonly AbiFunction[];
+  /** The compiler metadata the bytecode commits to (Foundry `rawMetadata`), or null when the file has none. */
+  readonly metadata: string | null;
 }
 
 export interface ContractDraft {
@@ -81,7 +83,7 @@ export function readArtifact(json: string): Artifact {
     throw new SpecDraftError("The file is not valid JSON.");
   }
   if (typeof raw !== "object" || raw === null) throw new SpecDraftError("The file is not a compiled contract.");
-  const { abi, bytecode } = raw as { abi?: unknown; bytecode?: unknown };
+  const { abi, bytecode, rawMetadata } = raw as { abi?: unknown; bytecode?: unknown; rawMetadata?: unknown };
   if (!Array.isArray(abi)) throw new SpecDraftError("The file has no ABI. Choose the JSON your compiler wrote.");
   const code =
     typeof bytecode === "string"
@@ -107,6 +109,7 @@ export function readArtifact(json: string): Artifact {
       (item): item is AbiFunction =>
         item.type === "function" && item.stateMutability !== "view" && item.stateMutability !== "pure",
     ),
+    metadata: typeof rawMetadata === "string" ? rawMetadata : null,
   };
 }
 

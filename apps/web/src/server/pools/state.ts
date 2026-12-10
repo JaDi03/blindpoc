@@ -16,6 +16,8 @@ function parseState(raw: unknown): SpecPublishState {
   ) {
     throw new Error("pool spec state file is not valid");
   }
+  // files written before source code was published have no `sources`
+  if (!isRecord(raw.sources)) raw.sources = {};
   return raw as unknown as SpecPublishState;
 }
 

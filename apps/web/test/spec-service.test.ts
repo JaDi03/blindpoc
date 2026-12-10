@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { MAX_SPEC_BYTES, buildSpec } from "@blindpoc/core";
 import { keccak256, type Hex } from "viem";
 import { buildSpecFromDraft, readArtifact, type SpecDraft } from "../src/app/pools/new/spec-builder.ts";
+import { buildSourceBundle, checkMetadata, indexSourceFile } from "../src/lib/source-bundle.ts";
 import { SpecPublishService, type SpecPublisher } from "../src/server/pools/spec-service.ts";
 import { MemorySpecPublishStateStore } from "../src/server/pools/state.ts";
 import { sponsorWalrusLock } from "../src/server/sponsor-lock.ts";
@@ -163,5 +164,79 @@ void describe("pool spec publishing", () => {
     assert.equal(err.status, 503);
     assert.equal(store.load().perClient["client-a"], 1);
     assert.deepEqual(store.load().published, {});
+  });
+});
+
+/** The source bundle of `goodSpec`, from the repo's own files as the owner's browser reads them. */
+function goodSources(): string {
+  const contracts = [
+    { name: "usdc", creationCode: usdc.creationCode, metadata: usdc.metadata ?? "" },
+    { name: "tvault", creationCode: tokenVault.creationCode, metadata: tokenVault.metadata ?? "" },
+  ];
+  const files = new Map<Hex, string>();
+  for (const c of contracts) {
+    for (const path of checkMetadata(c.creationCode, c.metadata).sources.keys()) {
+      for (const entry of indexSourceFile(readFileSync(new URL(`../../../contracts/${path}`, import.meta.url)))) {
+        files.set(entry.hash, entry.content);
+      }
+    }
+  }
+  return buildSourceBundle(goodSpec.specHash, contracts, files);
+}
+
+void describe("pool source code publishing", () => {
+  void it("stores verified source code once, only for rules published today", async () => {
+    const walrus = fakeWalrus();
+    const svc = service(walrus.publisher);
+    const sourcesJson = goodSources();
+    const early = await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }));
+    assert.equal(early.status, 409);
+    await svc.publish({ specJson: goodSpec.specJson }, "client-a");
+    const [a, b] = await Promise.all([
+      svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }),
+      svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }),
+    ]);
+    assert.deepEqual(a, b);
+    assert.equal(a.specHash, goodSpec.specHash);
+    assert.equal(walrus.uploads.length, 2, "the spec and one copy of the sources");
+    assert.equal(new TextDecoder().decode(walrus.uploads[1]), sourcesJson);
+  });
+
+  void it("refuses source code that does not match the bytecode and uploads nothing", async () => {
+    const walrus = fakeWalrus();
+    const svc = service(walrus.publisher);
+    await svc.publish({ specJson: goodSpec.specJson }, "client-a");
+    const raw = JSON.parse(goodSources()) as { sources: Record<string, string> };
+    const first = Object.keys(raw.sources)[0] ?? "";
+    raw.sources[first] = "contract Changed {}";
+    const err = await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: JSON.stringify(raw) }));
+    assert.equal(err.status, 400);
+    assert.equal(walrus.uploads.length, 1, "only the spec");
+  });
+
+  void it("refuses extra fields and non-canonical rules", async () => {
+    const svc = service(fakeWalrus().publisher);
+    const sourcesJson = goodSources();
+    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson, owner: "x" }))).status, 400);
+    assert.equal((await refusal(svc.publishSources({ specJson: ` ${goodSpec.specJson}`, sourcesJson }))).status, 400);
+    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: 1 }))).status, 400);
+  });
+
+  void it("reports Walrus being down as retryable and stores nothing", async () => {
+    let fail = false;
+    const uploads: Uint8Array[] = [];
+    const publisher: SpecPublisher = {
+      publish(bytes) {
+        if (fail) return Promise.reject(new Error("relay down"));
+        uploads.push(bytes);
+        return Promise.resolve({ blobId: "spec".padEnd(43, "A") });
+      },
+    };
+    const store = new MemorySpecPublishStateStore();
+    const svc = service(publisher, undefined, store);
+    await svc.publish({ specJson: goodSpec.specJson }, "client-a");
+    fail = true;
+    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: goodSources() }))).status, 503);
+    assert.deepEqual(store.load().sources, {});
   });
 });

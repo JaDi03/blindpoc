@@ -19,14 +19,14 @@ export function clientKey(headers: Headers, headerName: string | undefined): str
   return value;
 }
 
-export async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+export async function readJsonBody(request: Request, maxChars: number = MAX_BODY_CHARS): Promise<Record<string, unknown>> {
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
     throw new SubmitError(415, "bad_request", "send JSON");
   }
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_CHARS) throw new SubmitError(413, "too_large", "request body is too large");
+  if (declared > maxChars) throw new SubmitError(413, "too_large", "request body is too large");
   const text = await request.text();
-  if (text.length > MAX_BODY_CHARS) throw new SubmitError(413, "too_large", "request body is too large");
+  if (text.length > maxChars) throw new SubmitError(413, "too_large", "request body is too large");
   let body: unknown;
   try {
     body = JSON.parse(text);

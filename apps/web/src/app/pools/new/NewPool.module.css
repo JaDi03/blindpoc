@@ -170,3 +170,40 @@
   font-weight: 600;
   font-size: 0.875rem;
 }
+
+.label {
+  font-weight: 600;
+}
+
+/* a file input styled as a button: the label is the button, the input stays reachable by keyboard */
+label.secondary {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+label.secondary:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+label.secondary:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.hiddenInput {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.missing {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}

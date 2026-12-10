@@ -6,8 +6,11 @@ import { WalrusClient, blobIdFromInt } from "@mysten/walrus";
 import { createPublicClient, defineChain, erc20Abi, http, type Hex } from "viem";
 import { morseConfig } from "@arcadiasystems/morse-sdk";
 import type { OwnerReadSettings } from "../../lib/owner-read.ts";
+import { MAX_SOURCE_BUNDLE_BYTES } from "../../lib/source-bundle.ts";
+import { decodeSponsorKey } from "../submit/chain.ts";
 import { ArcIndex } from "./arc-index.ts";
 import { isRecord, moveBytes, normalizeMoveType, unwrapMoveOption, walrusBlobIdFromBytes } from "./move-json.ts";
+import { SourceBundles } from "./source-bundles.ts";
 import { VerdictRecords } from "./verdict-records.ts";
 import { ChainViews, type BoxState } from "./views.ts";
 
@@ -52,6 +55,8 @@ interface ChainServices {
   readonly views: ChainViews;
   /** Null when the server has no verdict publisher address configured. */
   readonly verdicts: VerdictRecords | null;
+  /** Null when the server has no web sponsor configured. */
+  readonly sources: SourceBundles | null;
 }
 
 let services: ChainServices | null = null;
@@ -101,6 +106,26 @@ function create(): ChainServices {
     }
   };
 
+  const walrus = new WalrusClient({ network: env.sui.network, suiClient: sui });
+  /** Walrus blob ids of every `Blob` object `owner` holds, all pages up to the cap. */
+  const listOwnedBlobIds = async (owner: string): Promise<string[]> => {
+    const blobType = await walrus.getBlobType();
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_PUBLISHER_PAGES; page++) {
+      const res: Awaited<ReturnType<typeof sui.listOwnedObjects<{ json: true }>>> = await sui.listOwnedObjects({ owner, type: blobType, cursor, include: { json: true } });
+      for (const object of res.objects) {
+        const json = object.json;
+        if (isRecord(json) && typeof json.blob_id === "string" && /^\d+$/.test(json.blob_id)) {
+          ids.push(blobIdFromInt(BigInt(json.blob_id)));
+        }
+      }
+      if (!res.hasNextPage) break;
+      cursor = res.cursor;
+    }
+    return ids;
+  };
+
   const publisherRaw = process.env.VERDICT_PUBLISHER_SUI_ADDRESS?.trim() ?? "";
   let verdicts: VerdictRecords | null = null;
   if (publisherRaw !== "") {
@@ -108,26 +133,9 @@ function create(): ChainServices {
       throw new ChainUnavailableError("VERDICT_PUBLISHER_SUI_ADDRESS is not a Sui address");
     }
     const publisher = normalizeSuiAddress(publisherRaw);
-    const walrus = new WalrusClient({ network: env.sui.network, suiClient: sui });
     verdicts = new VerdictRecords(
       {
-        async listPublisherBlobIds() {
-          const blobType = await walrus.getBlobType();
-          const ids: string[] = [];
-          let cursor: string | null = null;
-          for (let page = 0; page < MAX_PUBLISHER_PAGES; page++) {
-            const res: Awaited<ReturnType<typeof sui.listOwnedObjects<{ json: true }>>> = await sui.listOwnedObjects({ owner: publisher, type: blobType, cursor, include: { json: true } });
-            for (const object of res.objects) {
-              const json = object.json;
-              if (isRecord(json) && typeof json.blob_id === "string" && /^\d+$/.test(json.blob_id)) {
-                ids.push(blobIdFromInt(BigInt(json.blob_id)));
-              }
-            }
-            if (!res.hasNextPage) break;
-            cursor = res.cursor;
-          }
-          return ids;
-        },
+        listPublisherBlobIds: () => listOwnedBlobIds(publisher),
         readBlob: (blobId) => fetchBlob(blobId, VERDICT_READ_LIMIT_BYTES),
       },
       {
@@ -135,6 +143,20 @@ function create(): ChainServices {
         verifyingContract: env.arc.blindEvaluatorAddress,
         minRefreshMs: INDEX_MIN_REFRESH_MS,
       },
+    );
+  }
+
+  // the web's sponsor stores every bounty's source code, so its blobs are where to look for it
+  const sponsorRaw = process.env.WEB_SUI_SPONSOR_SECRET_KEY?.trim() ?? "";
+  let sources: SourceBundles | null = null;
+  if (sponsorRaw !== "") {
+    const sponsor = decodeSponsorKey(sponsorRaw, "WEB_SUI_SPONSOR_SECRET_KEY").toSuiAddress();
+    sources = new SourceBundles(
+      {
+        listSponsorBlobIds: () => listOwnedBlobIds(sponsor),
+        readBlob: (blobId) => fetchBlob(blobId, MAX_SOURCE_BUNDLE_BYTES),
+      },
+      INDEX_MIN_REFRESH_MS,
     );
   }
 
@@ -171,7 +193,13 @@ function create(): ChainServices {
     verifyEnclave: () => verifyEnclaveIdentity(sui, env.enclaveIdentity),
     now: () => Date.now(),
   });
-  return { views, verdicts };
+  return { views, verdicts, sources };
+}
+
+/** The process-wide source code finder, or null when this server has no web sponsor configured. */
+export function sourceBundles(): SourceBundles | null {
+  services ??= create();
+  return services.sources;
 }
 
 /** The process-wide chain views, built on first use from the server's environment. */

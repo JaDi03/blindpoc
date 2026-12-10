@@ -12,6 +12,14 @@ import { ActionError, describeTxError, sendArcTx, sendArcTxReceipt } from "../..
 import { formatUsdc } from "../../../lib/format.ts";
 import { OwnerKeyError, ownerKeyForNewPool } from "../../../lib/owner-sui-key.ts";
 import { approvalNeeded } from "../../../lib/pool-actions.ts";
+import {
+  MAX_SOURCE_FILE_BYTES,
+  SourceBundleError,
+  buildSourceBundle,
+  indexSourceFile,
+  missingSources,
+  type BundleContract,
+} from "../../../lib/source-bundle.ts";
 import type { SubmitErrorResponse } from "../../../lib/submit-protocol.ts";
 import { ARC_CHAIN, wagmiConfig } from "../../../lib/wagmi-config.ts";
 import type { PublicArcAddresses } from "../../../server/chain/instance.ts";
@@ -92,6 +100,37 @@ function inputHint(input: AbiParameter): string {
   return "";
 }
 
+/** The server no longer holds the rules as published today, so they are published again on retry. */
+class RulesExpiredError extends ActionError {}
+
+/** Reads the chosen `.sol` files and keys them by the hashes the compiler metadata lists. */
+async function readSourceFiles(files: FileList): Promise<Map<Hex, string>> {
+  const out = new Map<Hex, string>();
+  for (const file of Array.from(files)) {
+    if (!file.name.toLowerCase().endsWith(".sol") || file.size > MAX_SOURCE_FILE_BYTES) continue;
+    for (const entry of indexSourceFile(new Uint8Array(await file.arrayBuffer()))) out.set(entry.hash, entry.content);
+  }
+  return out;
+}
+
+async function publishSources(specJson: string, sourcesJson: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch("/api/pools/sources", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ specJson, sourcesJson }),
+    });
+  } catch {
+    throw new ActionError("The site could not be reached. Nothing was signed on Arc. Try again.");
+  }
+  if (res.ok) return;
+  const body = (await res.json().catch(() => null)) as Partial<SubmitErrorResponse> | null;
+  const reason = body?.message ?? "the server did not answer";
+  if (res.status === 409) throw new RulesExpiredError(`The source code was not published: ${reason}. Press the button again.`);
+  throw new ActionError(`The source code was not published: ${reason}. Nothing was signed on Arc.`);
+}
+
 async function publishSpec(specJson: string): Promise<Published> {
   let res: Response;
   try {
@@ -113,6 +152,25 @@ async function publishSpec(specJson: string): Promise<Published> {
   return { specUri: body.specUri, specHash: body.specHash };
 }
 
+/** Whether a contract's source files are all chosen, or why its code cannot be checked. */
+function SourceStatus({ check }: { readonly check: { readonly missing: readonly string[] } | { readonly error: string } | undefined }) {
+  if (check === undefined) return null;
+  if ("error" in check) return <p className={styles.errorText}>{check.error}</p>;
+  if (check.missing.length === 0) return <p className={styles.muted}>Source code: every file found and checked.</p>;
+  return (
+    <div className={styles.errorText}>
+      <p>Source code: these files are missing.</p>
+      <ul className={styles.missing}>
+        {check.missing.map((path) => (
+          <li key={path} className="mono">
+            {path}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Form({ arc, decimals }: NewPoolProps) {
   const router = useRouter();
   const connection = useConnection();
@@ -123,6 +181,9 @@ function Form({ arc, decimals }: NewPoolProps) {
   const newId = () => nextId.current++;
   const [contracts, setContracts] = useState<ContractRow[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
+  // the owner's .sol files, keyed by the keccak256 the compiler metadata lists for each
+  const [sourceFiles, setSourceFiles] = useState<ReadonlyMap<Hex, string>>(new Map());
+  const [readingSources, setReadingSources] = useState(false);
   const [accounts, setAccounts] = useState<AccountRow[]>([{ id: 0, name: "attacker", balance: "10" }]);
   const [attackerId, setAttackerId] = useState(0);
   const [steps, setSteps] = useState<StepRow[]>([]);
@@ -142,6 +203,7 @@ function Form({ arc, decimals }: NewPoolProps) {
   // the Sui address of each Arc account that signed the owner key message, and the rules already published
   const suiAddresses = useRef(new Map<string, Hex>());
   const published = useRef(new Map<string, Published>());
+  const sourcesStored = useRef(new Set<string>());
 
   useEffect(() => {
     let cancelled = false;
@@ -184,6 +246,35 @@ function Form({ arc, decimals }: NewPoolProps) {
       return { draft: null, error: err instanceof Error ? err.message : "The rules are not complete." };
     }
   }, [contracts, accounts, attackerId, steps, native]);
+
+  const sourceCheck = useMemo(() => {
+    const perContract = new Map<number, { readonly missing: readonly string[] } | { readonly error: string }>();
+    for (const c of contracts) {
+      if (c.artifact.metadata === null) {
+        perContract.set(c.id, { error: "This file has no compiler metadata, so its source code cannot be checked. Choose the JSON forge build wrote." });
+        continue;
+      }
+      try {
+        const [result] = missingSources([{ name: c.name, creationCode: c.artifact.creationCode, metadata: c.artifact.metadata }], sourceFiles);
+        perContract.set(c.id, { missing: result?.paths ?? [] });
+      } catch (err) {
+        perContract.set(c.id, { error: err instanceof Error ? err.message : "The source code of this contract cannot be checked." });
+      }
+    }
+    const ok = contracts.length > 0 && [...perContract.values()].every((v) => "missing" in v && v.missing.length === 0);
+    return { perContract, ok };
+  }, [contracts, sourceFiles]);
+
+  async function addSourceFiles(files: FileList | null) {
+    if (files === null) return;
+    setReadingSources(true);
+    try {
+      const read = await readSourceFiles(files);
+      setSourceFiles((prev) => new Map([...prev, ...read]));
+    } finally {
+      setReadingSources(false);
+    }
+  }
 
   const terms = checkTerms(termsInput, decimals, balance);
   const locked = busy !== null;
@@ -270,6 +361,22 @@ function Form({ arc, decimals }: NewPoolProps) {
         published.current.set(built.specHash, rules);
       }
 
+      if (!sourcesStored.current.has(built.specHash)) {
+        setBusy("sources");
+        const bundleContracts: BundleContract[] = draft.contracts.map((c) => ({
+          name: c.name,
+          creationCode: c.artifact.creationCode,
+          metadata: c.artifact.metadata ?? "",
+        }));
+        try {
+          await publishSources(built.specJson, buildSourceBundle(built.specHash, bundleContracts, sourceFiles));
+        } catch (err) {
+          if (err instanceof RulesExpiredError) published.current.delete(built.specHash);
+          throw err;
+        }
+        sourcesStored.current.add(built.specHash);
+      }
+
       if (getConnection(wagmiConfig).address?.toLowerCase() !== signer.toLowerCase()) {
         throw new ActionError("Your wallet switched accounts. Switch back to the account that signed, or start again.");
       }
@@ -309,7 +416,9 @@ function Form({ arc, decimals }: NewPoolProps) {
       router.push(`/pools/${poolId.toString()}`);
     } catch (err) {
       setBusy(null);
-      setError(err instanceof OwnerKeyError || err instanceof SpecDraftError ? err.message : describeTxError(err));
+      setError(
+        err instanceof OwnerKeyError || err instanceof SpecDraftError || err instanceof SourceBundleError ? err.message : describeTxError(err),
+      );
     }
   }
 
@@ -342,6 +451,7 @@ function Form({ arc, decimals }: NewPoolProps) {
   const busyText: Record<string, string> = {
     key: "Sign the BlindPoC owner key message twice in your wallet. It moves no funds.",
     publish: "Checking the rules with a dry run and storing them on Walrus…",
+    sources: "Checking your source code against the bytecode and storing it on Walrus…",
     approve: "Approve exactly the bounty total in your wallet.",
     create: "Confirm the bounty in your wallet…",
     done: "Bounty created. Opening it…",
@@ -375,6 +485,43 @@ function Form({ arc, decimals }: NewPoolProps) {
             </p>
           ) : null}
         </div>
+        <div className={styles.field}>
+          <span className={styles.label}>Add the source code</span>
+          <p className={styles.muted}>
+            Researchers read it on the bounty page. Choose your project folder, or the <code>.sol</code> files. Only the
+            files your contracts were compiled from are kept, checked against the bytecode.
+          </p>
+          <div className={styles.inline}>
+            <label className={styles.secondary}>
+              Choose project folder
+              <input
+                type="file"
+                className={styles.hiddenInput}
+                {...{ webkitdirectory: "" }}
+                disabled={locked || readingSources}
+                onChange={(event) => {
+                  void addSourceFiles(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+            </label>
+            <label className={styles.secondary}>
+              Choose .sol files
+              <input
+                type="file"
+                className={styles.hiddenInput}
+                accept=".sol"
+                multiple
+                disabled={locked || readingSources}
+                onChange={(event) => {
+                  void addSourceFiles(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+          {readingSources ? <p role="status" className={styles.muted}>Reading the source files…</p> : null}
+        </div>
         {contracts.length === 0 ? <p className={styles.muted}>No contract yet. Add at least one.</p> : null}
         <ol className={styles.rows}>
           {contracts.map((c) => (
@@ -407,6 +554,7 @@ function Form({ arc, decimals }: NewPoolProps) {
                   />
                 </div>
               ))}
+              <SourceStatus check={sourceCheck.perContract.get(c.id)} />
               <button
                 type="button"
                 className={styles.secondary}
@@ -730,6 +878,9 @@ function Form({ arc, decimals }: NewPoolProps) {
         {draftResult.error !== null && contracts.length > 0 ? (
           <p className={styles.errorText}>{draftResult.error}</p>
         ) : null}
+        {contracts.length > 0 && !sourceCheck.ok ? (
+          <p className={styles.errorText}>Add the source code of every contract in step 1.</p>
+        ) : null}
         {balance !== null ? <p className={styles.muted}>Your wallet holds {formatUsdc(balance, decimals)}.</p> : null}
         {error !== null ? (
           <p role="alert" className={styles.error}>
@@ -747,7 +898,7 @@ function Form({ arc, decimals }: NewPoolProps) {
           <button
             type="button"
             className={styles.primary}
-            disabled={locked || !terms.ok || draftResult.draft === null}
+            disabled={locked || !terms.ok || draftResult.draft === null || !sourceCheck.ok}
             onClick={() => {
               if (draftResult.draft !== null) void create(draftResult.draft);
             }}

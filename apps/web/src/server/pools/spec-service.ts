@@ -1,5 +1,6 @@
 import { MAX_SPEC_BYTES, buildSpec, formatWalrusSpecUri, parseSpecJson, runPoc, type RunSpec } from "@blindpoc/core";
 import type { Hex } from "viem";
+import { SourceBundleError, verifySourceBundle } from "../../lib/source-bundle.ts";
 import { SubmitError } from "../submit/errors.ts";
 import { SHARED_CLIENT } from "../submit/http.ts";
 import { Mutex } from "../submit/mutex.ts";
@@ -18,12 +19,20 @@ export interface PublishedSpec {
   readonly epochs: number;
 }
 
+export interface PublishedSources {
+  readonly specHash: Hex;
+  readonly blobId: string;
+  readonly epochs: number;
+}
+
 export interface SpecPublishState {
   /** UTC day (YYYY-MM-DD) the counters below belong to. */
   day: string;
   total: number;
   perClient: Record<string, number>;
   published: Record<string, PublishedSpec>;
+  /** Source code stored for a spec published the same day, by spec hash. */
+  sources: Record<string, PublishedSources>;
 }
 
 export interface SpecPublishStateStore {
@@ -61,7 +70,7 @@ function utcDay(nowMs: number): string {
 }
 
 export function emptySpecPublishState(day: string): SpecPublishState {
-  return { day, total: 0, perClient: {}, published: {} };
+  return { day, total: 0, perClient: {}, published: {}, sources: {} };
 }
 
 /** Checks, dry-runs and stores pool specs on Walrus with the sponsor's WAL, within daily limits. */
@@ -148,6 +157,57 @@ export class SpecPublishService {
         epochs: SPEC_BLOB_EPOCHS,
       };
       state.published[built.specHash] = published;
+      this.store.save(state);
+      return published;
+    });
+  }
+
+  /**
+   * Stores the source code of a spec this server published today, once per spec. The code must
+   * verify against the spec's bytecode, so the sponsor never pays to store anything else.
+   */
+  async publishSources(body: Record<string, unknown>): Promise<PublishedSources> {
+    if (Object.keys(body).some((key) => key !== "specJson" && key !== "sourcesJson")) {
+      throw new SubmitError(400, "bad_request", "only specJson and sourcesJson are accepted");
+    }
+    const { specJson, sourcesJson } = body;
+    if (typeof specJson !== "string" || typeof sourcesJson !== "string") {
+      throw new SubmitError(400, "bad_request", "specJson and sourcesJson must be strings");
+    }
+    if (new TextEncoder().encode(specJson).byteLength > MAX_SPEC_BYTES) {
+      throw new SubmitError(413, "too_large", "the spec is larger than 256 KiB");
+    }
+    let built: ReturnType<typeof buildSpec>;
+    try {
+      built = buildSpec(parseSpecJson(specJson));
+    } catch (err) {
+      throw new SubmitError(400, "bad_spec", err instanceof Error ? err.message : "the spec is not valid");
+    }
+    if (built.specJson !== specJson) throw new SubmitError(400, "bad_spec", "send the spec exactly as buildSpec writes it");
+    try {
+      verifySourceBundle(sourcesJson, built.spec, built.specHash);
+    } catch (err) {
+      if (err instanceof SourceBundleError) throw new SubmitError(400, "bad_sources", err.message);
+      throw err;
+    }
+
+    return this.lock.run(async () => {
+      const state = this.today();
+      if (state.published[built.specHash] === undefined) {
+        throw new SubmitError(409, "spec_not_published", "publish these rules first, then their source code");
+      }
+      const done = state.sources[built.specHash];
+      if (done !== undefined) return done;
+
+      let blobId: string;
+      try {
+        ({ blobId } = await this.walrusLock.run(() => this.publisher.publish(new TextEncoder().encode(sourcesJson))));
+      } catch (err) {
+        console.error("pool sources upload failed", err instanceof Error ? err.name : "unknown");
+        throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the source code; try again in a moment");
+      }
+      const published: PublishedSources = { specHash: built.specHash, blobId, epochs: SPEC_BLOB_EPOCHS };
+      state.sources[built.specHash] = published;
       this.store.save(state);
       return published;
     });
