@@ -10,6 +10,7 @@ restart, and shut it down. Every command assumes a fresh clone of this repositor
 | `BlindEvaluator`, `BountyPool` | Arc Testnet | deployed with `contracts/script/Deploy.s.sol` |
 | Enclave (`blindpoc-evaluator`) | Nitro Enclave on one EC2 instance | listens only on the instance's `127.0.0.1:3000` |
 | Host service | same EC2 instance, systemd | `packages/evaluator-host`, no open ports |
+| Web | same EC2 instance, systemd behind Caddy | `apps/web` on `127.0.0.1:3100`; Caddy opens 80 and 443 (section 7) |
 | Enclave identity | Sui Testnet | `EnclaveConfig` (PCRs), `Enclave`, `AttestedEvmIdentity` |
 
 The enclave's keys exist only in its memory. **Every enclave start produces a new identity**: it
@@ -143,6 +144,7 @@ registered when it was created, so a handover pending across a restart cannot be
 ## 6. Shut everything down
 
 ```bash
+sudo systemctl disable --now caddy blindpoc-web           # on the instance, if the web runs there
 sudo systemctl disable --now blindpoc-evaluator-host      # on the instance
 sudo nitro-cli terminate-enclave --all
 aws ec2 terminate-instances --region us-east-2 --instance-ids <instance-id>
@@ -155,3 +157,78 @@ aws ec2 delete-key-pair --region us-east-2 --key-name <ec2-key-pair-name>
 ```
 
 The security group `blindpoc-enclave-sg` costs nothing and can be reused by the next launch.
+
+## 7. Run the web (on the instance)
+
+The web runs next to the host, on `127.0.0.1:3100`, and Caddy serves it over HTTPS. You need a
+domain whose DNS `A` record points to the instance's public IP (an Elastic IP keeps it fixed).
+
+Build it once from the same commit as the host (Node and pnpm from section 4):
+
+```bash
+cd ~/blindpoc && pnpm install --frozen-lockfile
+pnpm --filter @blindpoc/core build && pnpm --filter @blindpoc/web build
+mkdir -p ~/.blindpoc-web
+```
+
+Create `/home/ec2-user/blindpoc-web.env` (mode `600`) from `.env.example`: the network block
+(Arc and Sui URLs, contract addresses, Sui package and enclave ids, PCRs, `ARC_START_BLOCK`) and
+the web block, with these values:
+
+- `WEB_SUI_SPONSOR_SECRET_KEY`: the Sui key that pays gas, WAL and the relay tip for submissions
+  and bounty rules. It needs SUI and WAL (`walrus get-wal --context testnet`).
+- `VERDICT_PUBLISHER_SUI_ADDRESS`: the public address of the host's `SUI_GAS_SPONSOR_SECRET_KEY`,
+  which owns the published verdict records that `/verify` reads.
+- `SUBMIT_CLIENT_IP_HEADER=x-real-ip`: Caddy sets it to the client address.
+- `SUBMIT_STATE_PATH=/home/ec2-user/.blindpoc-web/submit-state.json`,
+  `POOL_SPEC_STATE_PATH=/home/ec2-user/.blindpoc-web/pool-spec-state.json`,
+  `ARC_INDEX_STATE_PATH=/home/ec2-user/.blindpoc-web/arc-index.json`.
+
+```bash
+sudo cp apps/web/deploy/blindpoc-web.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now blindpoc-web
+curl -sI http://127.0.0.1:3100/ | head -1         # expect HTTP/1.1 200 OK
+```
+
+Install Caddy from its signed release (Amazon Linux is not in Caddy's package list), as a
+service with the official unit file (https://caddyserver.com/docs/running#manual-installation):
+
+```bash
+cd /tmp && V=2.11.9 && U=https://github.com/caddyserver/caddy/releases/download/v$V
+curl -fsSLO $U/caddy_${V}_linux_amd64.tar.gz && curl -fsSLO $U/caddy_${V}_checksums.txt
+sha512sum -c --ignore-missing caddy_${V}_checksums.txt   # expect: OK
+tar xzf caddy_${V}_linux_amd64.tar.gz caddy && sudo mv caddy /usr/bin/ && caddy version
+sudo groupadd --system caddy
+sudo useradd --system --gid caddy --create-home --home-dir /var/lib/caddy \
+  --shell /usr/sbin/nologin --comment "Caddy web server" caddy
+sudo curl -fsSL -o /etc/systemd/system/caddy.service \
+  https://raw.githubusercontent.com/caddyserver/dist/master/init/caddy.service
+sudo mkdir -p /etc/caddy && sudo cp ~/blindpoc/apps/web/deploy/Caddyfile /etc/caddy/Caddyfile
+sudo mkdir -p /etc/systemd/system/caddy.service.d
+printf '[Service]\nEnvironment=BLINDPOC_WEB_DOMAIN=%s\n' '<your-domain>' \
+  | sudo tee /etc/systemd/system/caddy.service.d/domain.conf
+sudo BLINDPOC_WEB_DOMAIN='<your-domain>' caddy validate --config /etc/caddy/Caddyfile
+```
+
+From your machine (AWS CLI, as in section 1), open ports 80 (certificate check and redirect) and
+443 to everyone:
+
+```bash
+SG=$(aws ec2 describe-security-groups --region us-east-2 \
+  --filters Name=group-name,Values=blindpoc-enclave-sg --query 'SecurityGroups[0].GroupId' --output text)
+for P in 80 443; do
+  aws ec2 authorize-security-group-ingress --region us-east-2 --group-id "$SG" \
+    --protocol tcp --port $P --cidr 0.0.0.0/0
+done
+```
+
+Back on the instance, start Caddy:
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now caddy
+journalctl -u caddy -f            # expect "certificate obtained successfully" for your domain
+```
+
+Then open `https://<your-domain>`. After pulling a new commit: rebuild as above and
+`sudo systemctl restart blindpoc-web`. After editing the Caddyfile: `sudo systemctl reload caddy`.
+The web keeps its index and daily limits in `~/.blindpoc-web`, so a restart reads only new blocks.
