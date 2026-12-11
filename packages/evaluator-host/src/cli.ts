@@ -16,6 +16,8 @@ import { EnclaveHttpClient } from "./enclave-client.ts";
 import { HandoverSponsorError, SuiGasSponsor, type SponsorSuiClientLike } from "./handover.ts";
 import { createConsoleLogger } from "./logger.ts";
 import { SealCliKeyFetcher } from "./seal-fetcher.ts";
+import { FileSeedStore, prepareEnclaveSeed } from "./seed.ts";
+import { SuiKeyAttester } from "./sui-attester.ts";
 import { EvaluatorHostService } from "./service.ts";
 import { SuiWalrusPocSource } from "./sui-poc-source.ts";
 import { createWalrusVerdictPublisher, type VerdictPublisher } from "./verdict-publisher.ts";
@@ -35,17 +37,6 @@ async function main(): Promise<void> {
     network: config.sui.network,
     baseUrl: config.sui.grpcUrl,
   });
-
-  // Verify enclave PCRs, config_version, Sui address, and EVM attestation from Sui before starting.
-  const enclaveIdentity = await verifyEnclaveIdentity(suiClient, config.enclaveIdentity);
-  const enclaveClient = new EnclaveHttpClient(
-    config.host.enclaveBaseUrl,
-    config.host.httpTimeoutMs,
-  );
-  const health = await enclaveClient.healthCheck();
-  if (health.pk !== enclaveIdentity.publicKeyHex) {
-    throw new Error("Local enclave public key does not match verified Sui Enclave object");
-  }
 
   const arcChain = defineChain({
     id: config.arc.chainId,
@@ -87,6 +78,63 @@ async function main(): Promise<void> {
     network: config.sui.network,
     timeoutMs: config.host.httpTimeoutMs,
   });
+
+  const enclaveForSeed = new EnclaveHttpClient(config.host.enclaveBaseUrl, config.host.httpTimeoutMs);
+  const attesterKeyRaw = process.env.SUI_GAS_SPONSOR_SECRET_KEY?.trim() ?? "";
+  if (attesterKeyRaw === "") throw new Error("SUI_GAS_SPONSOR_SECRET_KEY must be set: it attests the enclave's key on Sui");
+  const attesterSigner = decodeEd25519SuiKey(attesterKeyRaw, "SUI_GAS_SPONSOR_SECRET_KEY");
+  await prepareEnclaveSeed({
+    enclave: enclaveForSeed,
+    attester: new SuiKeyAttester(
+      {
+        execute: async (tx) => {
+          const result = await suiClient.signAndExecuteTransaction({
+            transaction: tx,
+            signer: attesterSigner,
+            include: { effects: true, objectTypes: true },
+          });
+          if (result.$kind !== "Transaction") return { success: false, created: [] };
+          await suiClient.waitForTransaction({ digest: result.Transaction.digest });
+          const types = result.Transaction.objectTypes;
+          return {
+            success: result.Transaction.status.success,
+            created: result.Transaction.effects.changedObjects
+              .filter((change) => change.idOperation === "Created")
+              .map((change) => ({ id: change.objectId, type: types[change.objectId] ?? "" })),
+          };
+        },
+        readShared: async (objectId) => {
+          const { object } = await suiClient.getObject({ objectId, include: { json: true } });
+          const owner = object.owner as { $kind?: string; Shared?: { initialSharedVersion?: string | number } };
+          const version = Number(owner.$kind === "Shared" ? owner.Shared?.initialSharedVersion : NaN);
+          if (!Number.isSafeInteger(version) || object.json === null || typeof object.json !== "object") return null;
+          return { initialSharedVersion: version, json: object.json };
+        },
+      },
+      config.sui.pocBoxPackageId,
+    ),
+    // the seed is sealed to every configured key server, so recovering it needs all of them
+    fetcher: new SealCliKeyFetcher({
+      cliPath: config.host.sealCliPath,
+      keyServerIds,
+      threshold: keyServerIds.length,
+      network: config.sui.network,
+      timeoutMs: config.host.httpTimeoutMs,
+    }),
+    store: new FileSeedStore(config.host.seedFilePath),
+    logger,
+  });
+
+  // Verify enclave PCRs, config_version, Sui address, and EVM attestation from Sui before starting.
+  const enclaveIdentity = await verifyEnclaveIdentity(suiClient, config.enclaveIdentity);
+  const enclaveClient = new EnclaveHttpClient(
+    config.host.enclaveBaseUrl,
+    config.host.httpTimeoutMs,
+  );
+  const health = await enclaveClient.healthCheck();
+  if (health.pk !== enclaveIdentity.publicKeyHex) {
+    throw new Error("Local enclave public key does not match verified Sui Enclave object");
+  }
 
   const pocSource = SuiWalrusPocSource.fromSuiGrpcClient(suiClient, {
     network: config.sui.network,

@@ -558,6 +558,7 @@ function makeConfig(stateFilePath: string, enclaveBaseUrl: string, maxDailySpend
     host: {
       enclaveBaseUrl,
       sealCliPath: "seal-cli",
+      seedFilePath: "./enclave-seed.json",
       stateFilePath,
       pollIntervalMs: 100,
       maxDailySpendWei,

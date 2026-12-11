@@ -109,8 +109,8 @@ pnpm --filter @blindpoc/core build && pnpm --filter @blindpoc/evaluator-host bui
 
 Create `/home/ec2-user/blindpoc-host.env` (mode `600`) from the variables in `.env.example`:
 the deployed addresses, the Sui enclave ids and PCRs, `ARC_RELAYER_PRIVATE_KEY` (pays Arc gas
-for votes and releases), `SUI_GAS_SPONSOR_SECRET_KEY` (pays Sui gas for the client's access;
-never the enclave's key), `ENCLAVE_URL=http://127.0.0.1:3000`,
+for votes and releases), `SUI_GAS_SPONSOR_SECRET_KEY` (pays Sui gas for the client's access and
+for attesting the enclave's key; never the enclave's key), `ENCLAVE_URL=http://127.0.0.1:3000`,
 `SEAL_CLI_PATH=/home/ec2-user/.cargo/bin/seal-cli` and `ARC_START_BLOCK` (the deployment block).
 
 ```bash
@@ -120,6 +120,8 @@ journalctl -u blindpoc-evaluator-host -f      # expect host_started, then vote_s
 ```
 
 The host refuses to start if the local enclave's key differs from the `Enclave` object on Sui.
+On its first start with a new enclave it attests the enclave's key on Sui, stores the sealed seed
+in `HOST_SEED_PATH` and logs `enclave_seed_stored`; keep that file with the host state.
 
 Build the host and the EIF from the same commit: after pulling a new commit, rebuild the EIF
 (section 2) before restarting the host, because the two speak the same request format.
@@ -143,13 +145,16 @@ log repeats `handover_retry_later` until the sponsor is funded.
 
 ## 5. After an enclave restart
 
-A restarted enclave has a new identity and the old one can no longer sign. Do sections 2 (start
-and expose only, no rebuild) and 3 (no `update_pcrs`), then restart the host:
-`sudo systemctl restart blindpoc-evaluator-host`.
+The enclave keeps its identity across restarts. The host stores the enclave's key seed, sealed
+with Seal, in `HOST_SEED_PATH`; only an enclave running the same image can open it. Start and
+expose the enclave (section 2, no rebuild: `expose_enclave.sh` passes the sealed seed back), then
+restart the host: `sudo systemctl restart blindpoc-evaluator-host`. The host attests the new boot
+key on Sui, relays the key servers' encrypted answers and logs `enclave_seed_recovered`. The Sui
+and Arc identities stay the same, so section 3 is not needed, and PoCs and handovers that were
+pending continue.
 
-Restart only when no paid job is waiting for its handover (every `pass` and `released` job in the
-host state has a `handoverDigest`). A PocBox only accepts `add_client` from the enclave that was
-registered when it was created, so a handover pending across a restart cannot be completed.
+A new image (new PCRs) cannot open the old seed and starts with a new identity: do section 3 for
+it. The host then logs `enclave_new_identity` and keeps the earlier record in the seed file.
 
 ### After stopping and starting the instance
 

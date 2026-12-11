@@ -77,6 +77,8 @@ export interface HostOperationalConfig {
   readonly enclaveBaseUrl: string;
   readonly sealCliPath: string;
   readonly stateFilePath: string;
+  /** Where the host keeps the enclave's sealed key seed for the next boot. */
+  readonly seedFilePath: string;
   readonly pollIntervalMs: number;
   readonly maxDailySpendWei: bigint;
   readonly arcStartBlock: bigint;
@@ -337,6 +339,7 @@ export function loadEnvironmentConfig(
       enclaveBaseUrl,
       sealCliPath: optionalTrimmed(env, "SEAL_CLI_PATH") ?? "seal-cli",
       stateFilePath: optionalTrimmed(env, "HOST_STATE_PATH") ?? "./evaluator-host-state.json",
+      seedFilePath: optionalTrimmed(env, "HOST_SEED_PATH") ?? "./enclave-seed.json",
       pollIntervalMs: parsePositiveInt(
         optionalTrimmed(env, "HOST_POLL_INTERVAL_MS"),
         5000,

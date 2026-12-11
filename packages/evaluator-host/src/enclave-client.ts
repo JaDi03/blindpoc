@@ -69,6 +69,21 @@ export interface HandoverResult {
   readonly clientSuiAddress: string;
 }
 
+export interface SealedSeed {
+  readonly sealedSeed: string;
+  readonly publicKey: string;
+}
+
+export interface SharedObjectRef {
+  readonly objectId: string;
+  readonly initialSharedVersion: number;
+}
+
+export interface RestoreSeedInitPayload {
+  readonly owner: SharedObjectRef;
+  readonly requester: SharedObjectRef;
+}
+
 /** Transient network or 5xx error contacting the local enclave. */
 export class EnclaveNetworkError extends Error {
   override readonly name = "EnclaveNetworkError";
@@ -105,6 +120,65 @@ export class EnclaveHttpClient {
       throw new EnclaveRejectedError("Invalid /health_check response");
     }
     return { pk: json.pk.toLowerCase() };
+  }
+
+  /** "restoring" while the enclave waits for its sealed seed, "ready" once it serves evaluations. */
+  async seedStatus(): Promise<"ready" | "restoring"> {
+    const json = await this.requestJson("GET", "/seed_status");
+    if (!isRecord(json) || (json.state !== "ready" && json.state !== "restoring")) {
+      throw new EnclaveRejectedError("Invalid /seed_status response");
+    }
+    return json.state;
+  }
+
+  /** The fresh key a restoring enclave attests to ask the key servers for its seed. */
+  async bootPublicKey(): Promise<string> {
+    const json = await this.requestJson("GET", "/seed_status");
+    if (!isRecord(json) || json.state !== "restoring" || typeof json.bootPublicKey !== "string" || !/^[0-9a-fA-F]{64}$/.test(json.bootPublicKey)) {
+      throw new EnclaveRejectedError("Invalid /seed_status response for a restoring enclave");
+    }
+    return json.bootPublicKey.toLowerCase();
+  }
+
+  /** The enclave's key seed sealed with Seal (opaque to the host) and the ed25519 key it opens. */
+  async sealedSeed(): Promise<SealedSeed> {
+    const json = await this.requestJson("GET", "/sealed_seed");
+    if (
+      !isRecord(json) ||
+      typeof json.sealedSeed !== "string" ||
+      !/^[0-9a-fA-F]+$/.test(json.sealedSeed) ||
+      typeof json.publicKey !== "string" ||
+      !/^[0-9a-fA-F]{64}$/.test(json.publicKey)
+    ) {
+      throw new EnclaveRejectedError("Invalid /sealed_seed response");
+    }
+    return { sealedSeed: json.sealedSeed.toLowerCase(), publicKey: json.publicKey.toLowerCase() };
+  }
+
+  /** A Nitro attestation document, hex, carrying the enclave's current ed25519 key. */
+  async attestation(): Promise<string> {
+    const json = await this.requestJson("GET", "/get_attestation");
+    if (!isRecord(json) || typeof json.attestation !== "string" || !/^[0-9a-fA-F]+$/.test(json.attestation)) {
+      throw new EnclaveRejectedError("Invalid /get_attestation response");
+    }
+    return json.attestation;
+  }
+
+  async restoreSeedInit(payload: RestoreSeedInitPayload): Promise<string> {
+    const json = await this.requestJson("POST", "/restore_seed/init", payload);
+    if (!isRecord(json) || typeof json.encodedRequest !== "string") {
+      throw new EnclaveRejectedError("Invalid /restore_seed/init response");
+    }
+    return json.encodedRequest;
+  }
+
+  /** Hands the key servers' answers to the enclave; returns the Sui address it recovered. */
+  async restoreSeedComplete(sealResponses: string): Promise<string> {
+    const json = await this.requestJson("POST", "/restore_seed/complete", { sealResponses });
+    if (!isRecord(json) || json.state !== "ready" || typeof json.suiAddress !== "string") {
+      throw new EnclaveRejectedError("Invalid /restore_seed/complete response");
+    }
+    return json.suiAddress.toLowerCase();
   }
 
   async initSealFetch(

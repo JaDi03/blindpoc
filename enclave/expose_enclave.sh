@@ -9,8 +9,14 @@ ENCLAVE_CID=$(nitro-cli describe-enclaves | jq -r ".[0].EnclaveCID")
 
 sleep 5
 # Secrets-block
-# No secrets: create empty secrets.json for compatibility
-echo '{}' > secrets.json
+# The host keeps the enclave's key seed sealed with Seal; only the same enclave image can open it,
+# so passing it back lets a restarted enclave recover its identity.
+SEED_FILE=${SEED_FILE:-../packages/evaluator-host/enclave-seed.json}
+if [ -f "$SEED_FILE" ]; then
+  jq '{SEALED_SEED: .sealedSeed}' "$SEED_FILE" > secrets.json
+else
+  echo '{}' > secrets.json
+fi
 # This section will be populated by configure_enclave.sh based on secret configuration
 
 cat secrets.json | socat - VSOCK-CONNECT:$ENCLAVE_CID:7777
