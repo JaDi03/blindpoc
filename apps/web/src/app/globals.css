@@ -14,8 +14,9 @@
 
   /* Dark theme primitives */
   --ink-950: #141210;
-  --ink-900: #1e1b18;
-  --ink-700: #3a3631;
+  --ink-850: #24211e;
+  --ink-800: #2a2622;
+  --ink-700: #4a453f;
   --ink-300: #a8a29a;
   --ink-50: #f7f5f0;
   --brand-500: #f25c05;
@@ -67,8 +68,8 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-bg-page: var(--ink-950);
-  --color-bg-surface: var(--ink-900);
+  --color-bg-page: var(--ink-850);
+  --color-bg-surface: var(--ink-800);
   --color-border-strong: var(--ink-50);
   --color-border-subtle: var(--ink-700);
   --color-text-primary: var(--ink-50);
@@ -86,8 +87,8 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --color-bg-page: var(--ink-950);
-    --color-bg-surface: var(--ink-900);
+    --color-bg-page: var(--ink-850);
+    --color-bg-surface: var(--ink-800);
     --color-border-strong: var(--ink-50);
     --color-border-subtle: var(--ink-700);
     --color-text-primary: var(--ink-50);
