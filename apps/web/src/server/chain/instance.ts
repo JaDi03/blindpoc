@@ -2,7 +2,7 @@ import "server-only";
 import { ArcReadClient, loadEnvironmentConfig, verifyEnclaveIdentity, type ArcPublicClientLike } from "@blindpoc/core";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { isValidSuiAddress, normalizeSuiAddress } from "@mysten/sui/utils";
-import { WalrusClient, blobIdFromInt } from "@mysten/walrus";
+import { BlobNotCertifiedError, WalrusClient, blobIdFromInt } from "@mysten/walrus";
 import { createPublicClient, defineChain, erc20Abi, http, type Hex } from "viem";
 import { morseConfig } from "@arcadiasystems/morse-sdk";
 import type { OwnerReadSettings } from "../../lib/owner-read.ts";
@@ -13,7 +13,7 @@ import { FileArcIndexStore } from "./index-store.ts";
 import { isRecord, moveBytes, normalizeMoveType, unwrapMoveOption, walrusBlobIdFromBytes } from "./move-json.ts";
 import { SourceBundles } from "./source-bundles.ts";
 import { VerdictRecords } from "./verdict-records.ts";
-import { ChainViews, type BoxState } from "./views.ts";
+import { ChainViews, type BlobLifetime, type BoxState } from "./views.ts";
 
 /** Shortest time between two Arc log scans, shared by every visitor of this server. */
 const INDEX_MIN_REFRESH_MS = 15_000;
@@ -200,6 +200,26 @@ function create(): ChainServices {
     async readBlob(blobId) {
       const bytes = await fetchBlob(blobId, SPEC_READ_LIMIT_BYTES);
       return bytes === "too-large" ? null : bytes;
+    },
+    async blobLifetime(blobId): Promise<BlobLifetime | null> {
+      try {
+        const [status, system, staking] = await Promise.all([
+          walrus.getVerifiedBlobStatus({ blobId, signal: AbortSignal.timeout(BLOB_READ_TIMEOUT_MS) }),
+          walrus.systemState(),
+          walrus.stakingState(),
+        ]);
+        const permanent = status.type === "permanent" && status.isCertified;
+        return {
+          permanent,
+          endEpoch: permanent ? status.endEpoch : 0,
+          currentEpoch: system.committee.epoch,
+          epochMs: Number(staking.epoch_duration),
+        };
+      } catch (error) {
+        // a quorum of storage nodes does not know the blob: it is gone or was never stored
+        if (error instanceof BlobNotCertifiedError) return { permanent: false, endEpoch: 0, currentEpoch: 0, epochMs: 0 };
+        return null;
+      }
     },
     getUsdcDecimals: () => arcPublic.readContract({ address: env.arc.usdcAddress, abi: erc20Abi, functionName: "decimals" }),
     verifyEnclave: () => verifyEnclaveIdentity(sui, env.enclaveIdentity),

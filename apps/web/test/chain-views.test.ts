@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { ArcJob, ArcPool } from "@blindpoc/core";
 import { keccak256, type Hex } from "viem";
 import type { ArcIndexSnapshot, IndexedEntry, IndexedJobEvents, IndexedPool } from "../src/server/chain/arc-index.ts";
-import { ChainViews, type BoxState, type ChainReads } from "../src/server/chain/views.ts";
+import { ChainViews, SPEC_LIFETIME_RECHECK_MS, type BlobLifetime, type BoxState, type ChainReads } from "../src/server/chain/views.ts";
 
 const OWNER: Hex = "0x00000000000000000000000000000000000000d4";
 const HACKER: Hex = "0x00000000000000000000000000000000000000e5";
@@ -55,7 +55,7 @@ function setup(jobEvents: IndexedJobEvents = {}) {
     blockNumber: 10n,
   };
   const entry: IndexedEntry = { poolId: 1n, jobId: 7n, whitehat: HACKER, txHash: TX, blockNumber: 11n };
-  const counts = { getPool: 0, getJob: 0, boxId: 0, readBox: 0, readBlob: 0, enclave: 0 };
+  const counts = { getPool: 0, getJob: 0, boxId: 0, readBox: 0, readBlob: 0, enclave: 0, lifetime: 0 };
   const state = {
     refreshedAt: 1 as number | null,
     pool: pool(),
@@ -64,6 +64,7 @@ function setup(jobEvents: IndexedJobEvents = {}) {
     box: { boxId: BOX, creator: "0xc", enclave: "0xe", client: null, blobId: "b" } as BoxState | null,
     blob: SPEC_BYTES as Uint8Array | null,
     enclaveOk: true,
+    lifetime: { permanent: true, endEpoch: 100, currentEpoch: 50, epochMs: DAY_MS } as BlobLifetime | null,
   };
   const reads: ChainReads = {
     refreshIndex: () =>
@@ -105,6 +106,10 @@ function setup(jobEvents: IndexedJobEvents = {}) {
           })
         : Promise.reject(new Error("pcr mismatch"));
     },
+    blobLifetime: () => {
+      counts.lifetime += 1;
+      return Promise.resolve(state.lifetime);
+    },
     readBlob: () => {
       counts.readBlob += 1;
       return Promise.resolve(state.blob);
@@ -116,6 +121,14 @@ function setup(jobEvents: IndexedJobEvents = {}) {
 
 const SPEC_BYTES = new TextEncoder().encode('{"version":"3"}');
 const SPEC_HASH = keccak256(SPEC_BYTES);
+const DAY_MS = 86_400_000;
+/** A bounty whose last job ends ten days after the fake clock's now (1_000 s). */
+const rules = (over: Partial<{ specUri: string; specHash: Hex; lastJobEnd: bigint }> = {}) => ({
+  specUri: SPEC_URI,
+  specHash: SPEC_HASH,
+  lastJobEnd: 1_000n + 10n * 86_400n,
+  ...over,
+});
 const SPEC_URI = `walrus://${"A".repeat(43)}`;
 
 const submitted = { submitted: { txHash: TX, blockNumber: 12n, provider: HACKER } };
@@ -186,29 +199,70 @@ void describe("ChainViews", () => {
 
   void it("shows the spec only when its bytes hash to the pool's specHash, and caches it", async () => {
     const { views, counts } = setup();
-    const view = await views.getSpec(SPEC_URI, SPEC_HASH);
+    const view = await views.getSpec(rules());
     assert.equal(view.status, "verified");
     assert.equal(view.text, '{"version":"3"}');
-    await views.getSpec(SPEC_URI, SPEC_HASH);
+    await views.getSpec(rules());
     assert.equal(counts.readBlob, 1);
 
-    const other = await views.getSpec(SPEC_URI, `0x${"00".repeat(32)}`);
+    const other = await views.getSpec(rules({ specHash: `0x${"00".repeat(32)}` }));
     assert.deepEqual(other, { blobId: "A".repeat(43), status: "mismatch", text: null });
   });
 
   void it("tries an unreadable spec again on the next visit", async () => {
     const { views, counts, state } = setup();
     state.blob = null;
-    assert.equal((await views.getSpec(SPEC_URI, SPEC_HASH)).status, "unavailable");
+    assert.equal((await views.getSpec(rules())).status, "unavailable");
     state.blob = SPEC_BYTES;
-    assert.equal((await views.getSpec(SPEC_URI, SPEC_HASH)).status, "verified");
+    assert.equal((await views.getSpec(rules())).status, "verified");
     assert.equal(counts.readBlob, 2);
   });
 
   void it("never reads a spec whose URI is not a Walrus blob id", async () => {
     const { views, counts } = setup();
-    assert.equal((await views.getSpec("https://example.com/spec.json", SPEC_HASH)).status, "invalid-uri");
+    assert.equal((await views.getSpec(rules({ specUri: "https://example.com/spec.json" }))).status, "invalid-uri");
     assert.equal(counts.readBlob, 0);
+  });
+
+  void it("verifies rules only while an undeletable copy outlasts the bounty's last job", async () => {
+    const { views, state } = setup();
+    // 10 whole epochs after the running one cover exactly the 10 days left
+    state.lifetime = { permanent: true, endEpoch: 61, currentEpoch: 50, epochMs: DAY_MS };
+    assert.equal((await views.getSpec(rules())).status, "verified");
+
+    const short = setup();
+    short.state.lifetime = { permanent: true, endEpoch: 60, currentEpoch: 50, epochMs: DAY_MS };
+    const view = await short.views.getSpec(rules());
+    assert.equal(view.status, "short-lived");
+    assert.equal(view.text, '{"version":"3"}', "the rules stay readable");
+
+    const deletable = setup();
+    deletable.state.lifetime = { permanent: false, endEpoch: 0, currentEpoch: 0, epochMs: 0 };
+    assert.equal((await deletable.views.getSpec(rules())).status, "short-lived");
+  });
+
+  void it("checks lasting rules once, rechecks others after a minute, and shares one check", async () => {
+    const { views, state, counts } = setup();
+    await Promise.all([views.getSpec(rules()), views.getSpec(rules())]);
+    assert.equal(counts.lifetime, 1, "simultaneous visits share one Walrus check");
+    state.nowMs += 10 * SPEC_LIFETIME_RECHECK_MS;
+    assert.equal((await views.getSpec(rules())).status, "verified");
+    assert.equal(counts.lifetime, 1, "a lasting copy is never checked again");
+
+    const down = setup();
+    down.state.lifetime = null;
+    assert.equal((await down.views.getSpec(rules())).status, "unavailable");
+    down.state.lifetime = { permanent: true, endEpoch: 100, currentEpoch: 50, epochMs: DAY_MS };
+    assert.equal((await down.views.getSpec(rules())).status, "unavailable", "Walrus is asked again only after a minute");
+    down.state.nowMs += SPEC_LIFETIME_RECHECK_MS;
+    assert.equal((await down.views.getSpec(rules())).status, "verified");
+    assert.equal(down.counts.lifetime, 2);
+  });
+
+  void it("never asks Walrus how long rules last when they do not match", async () => {
+    const { views, counts } = setup();
+    assert.equal((await views.getSpec(rules({ specHash: `0x${"00".repeat(32)}` }))).status, "mismatch");
+    assert.equal(counts.lifetime, 0);
   });
 
   void it("rechecks the enclave on Sui at most once a minute and reports a failed check", async () => {
@@ -257,6 +311,7 @@ void describe("ChainViews.verdictsFor", () => {
       getUsdcDecimals: fail,
       verifyEnclave: fail,
       readBlob: fail,
+      blobLifetime: fail,
       now: () => 0,
     });
   }

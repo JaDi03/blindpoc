@@ -11,7 +11,7 @@ import { cx } from "../../../lib/cx.ts";
 import type { Hex } from "viem";
 import { readBountyCode } from "../../../server/chain/bounty-code.ts";
 import { chainViews, publicArcAddresses } from "../../../server/chain/instance.ts";
-import type { SpecView } from "../../../server/chain/views.ts";
+import { SPEC_STATUS } from "../../../lib/spec-status.ts";
 import { PoolActions } from "./PoolActions.tsx";
 import { SourceCode, type SourceCodeView } from "./SourceCode.tsx";
 import styles from "./Pool.module.css";
@@ -26,13 +26,6 @@ export async function generateMetadata({ params }: PoolPageProps): Promise<Metad
   const { id } = await params;
   return { title: `Bounty #${id} · BlindPoC` };
 }
-
-const SPEC_STATUS: Record<SpecView["status"], string> = {
-  verified: "The rules on Walrus match the hash the bounty committed to on Arc.",
-  mismatch: "The file on Walrus does not match the hash on Arc. Do not submit to this bounty.",
-  unavailable: "Walrus could not be reached right now. Reload to check the rules again.",
-  "invalid-uri": "This bounty does not point to a Walrus file, so its rules cannot be checked.",
-};
 
 const LONG_HEX = /^0x[0-9a-fA-F]{130,}$/;
 
@@ -70,7 +63,7 @@ export default async function PoolPage({ params }: PoolPageProps) {
     if (found === null) {
       data = null;
     } else {
-      const spec = await views.getSpec(found.pool.specUri, found.pool.specHash);
+      const spec = await views.getSpec(found.pool);
       data = { ...found, decimals: await views.usdcDecimals(), spec, ...(await readSourceCode(spec.text, found.pool.specHash)) };
     }
   } catch (err) {

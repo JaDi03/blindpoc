@@ -37,6 +37,8 @@ interface SubmitClientProps {
   readonly rules: string | null;
   /** The bounty's verified rules and ABIs; null when it published no source code. */
   readonly code: PocFormCode | null;
+  /** Why the server will not let this bounty get a PoC now; null when its rules are fine. */
+  readonly rulesProblem: string | null;
 }
 
 export function SubmitClient(props: SubmitClientProps) {
@@ -68,7 +70,7 @@ function formatUsdc(amount: bigint, decimals: number): string {
   return `${formatUnits(amount, decimals)} USDC`;
 }
 
-function SubmitForm({ initialPoolId, rules, code }: SubmitClientProps) {
+function SubmitForm({ initialPoolId, rules, code, rulesProblem }: SubmitClientProps) {
   const router = useRouter();
   const [mode, setMode] = useState<"form" | "json">(code === null ? "json" : "form");
   const [formResult, setFormResult] = useState<PocFormResult>({ steps: null, error: null });
@@ -216,6 +218,7 @@ function SubmitForm({ initialPoolId, rules, code }: SubmitClientProps) {
     publicConfig !== null &&
     pool !== null &&
     pool.closedReason === null &&
+    rulesProblem === null &&
     exploitCheck.steps !== null &&
     !running;
   const lockedSession = session.current?.submittedOnArc === true;
@@ -227,6 +230,7 @@ function SubmitForm({ initialPoolId, rules, code }: SubmitClientProps) {
         : pool === null
           ? "Choose a bounty that is open."
           : (pool.closedReason ??
+            rulesProblem ??
             (exploitCheck.steps === null
               ? mode === "form"
                 ? "Add the steps of your PoC to continue."

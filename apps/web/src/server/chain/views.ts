@@ -25,6 +25,8 @@ export interface ChainReads {
   readBox(boxId: Hex): Promise<BoxState | null>;
   /** The blob's bytes from a Walrus aggregator, or null when it cannot be read now. */
   readBlob(blobId: string): Promise<Uint8Array | null>;
+  /** How long Walrus keeps the blob, verified with its storage nodes; null when they cannot be reached now. */
+  blobLifetime(blobId: string): Promise<BlobLifetime | null>;
   getUsdcDecimals(): Promise<number>;
   /** The enclave registered on Sui, checked against the expected PCRs; throws when it does not match. */
   verifyEnclave(): Promise<VerifiedEnclaveIdentity>;
@@ -41,9 +43,21 @@ export type EnclaveView =
   | { readonly status: "unverified" };
 
 /** The pool's public rules as stored on Walrus, checked against the hash the pool committed to. */
+export interface BlobLifetime {
+  /** A permanent, certified copy exists: nobody can delete it before `endEpoch`. */
+  readonly permanent: boolean;
+  /** First Walrus epoch in which the blob is no longer kept. */
+  readonly endEpoch: number;
+  readonly currentEpoch: number;
+  readonly epochMs: number;
+}
+
+/** How long a spec that does not last long enough waits before Walrus is asked again. */
+export const SPEC_LIFETIME_RECHECK_MS = 60_000;
+
 export interface SpecView {
   readonly blobId: string | null;
-  readonly status: "verified" | "mismatch" | "unavailable" | "invalid-uri";
+  readonly status: "verified" | "mismatch" | "unavailable" | "invalid-uri" | "short-lived";
   /** The spec JSON text, only when its hash matches the pool's `specHash`. */
   readonly text: string | null;
 }
@@ -60,6 +74,8 @@ export interface PoolSummary {
   readonly funds: bigint;
   readonly feeFunds: bigint;
   readonly endTime: bigint;
+  /** Unix seconds when a job opened at the last moment can still be evaluated. */
+  readonly lastJobEnd: bigint;
   readonly maxWinners: number;
   readonly winners: number;
   readonly active: number;
@@ -106,6 +122,8 @@ export class ChainViews {
   private jobCache = new Map<string, { at: number | null; job: ArcJob }>();
   private boxIdCache = new Map<string, Hex | null>();
   private specCache = new Map<string, SpecView>();
+  private lifetimeCache = new Map<string, { at: number; lasts: Promise<boolean | null> }>();
+  private lastingSpecs = new Set<string>();
   private decimals: Promise<number> | null = null;
   private enclaveCache: { at: number; view: EnclaveView } | null = null;
 
@@ -151,6 +169,7 @@ export class ChainViews {
       funds: live.funds,
       feeFunds: live.feeFunds,
       endTime: live.endTime,
+      lastJobEnd: live.endTime + BigInt(live.jobDuration),
       maxWinners: live.maxWinners,
       winners: live.winners,
       active: live.active,
@@ -196,8 +215,20 @@ export class ChainViews {
     return view;
   }
 
+  /**
+   * The bounty's rules, "verified" only when they match the hash on Arc and Walrus keeps them,
+   * undeletable, until the last job the bounty can open has ended.
+   */
+  async getSpec(pool: Pick<PoolSummary, "specUri" | "specHash" | "lastJobEnd">): Promise<SpecView> {
+    const content = await this.specContent(pool.specUri, pool.specHash);
+    if (content.status !== "verified" || content.blobId === null) return content;
+    const lasts = await this.specLasts(content.blobId, pool.lastJobEnd);
+    if (lasts === null) return { blobId: content.blobId, status: "unavailable", text: content.text };
+    return lasts ? content : { blobId: content.blobId, status: "short-lived", text: content.text };
+  }
+
   /** Reads the spec once; a blob never changes, so only an unreadable one is tried again. */
-  async getSpec(specUri: string, specHash: Hex): Promise<SpecView> {
+  private async specContent(specUri: string, specHash: Hex): Promise<SpecView> {
     const key = `${specUri} ${specHash}`;
     const hit = this.specCache.get(key);
     if (hit !== undefined) return hit;
@@ -215,6 +246,31 @@ export class ChainViews {
       : { blobId, status: "mismatch", text: null };
     this.specCache.set(key, view);
     return view;
+  }
+
+  /**
+   * Whether Walrus keeps the blob until `until` (unix seconds). Counted in whole epochs left after
+   * the running one, so it holds whenever that epoch ends. A yes never turns into a no: a
+   * permanent blob cannot be deleted and the bounty's end cannot move.
+   */
+  private specLasts(blobId: string, until: bigint): Promise<boolean | null> {
+    const key = `${blobId} ${until.toString()}`;
+    if (this.lastingSpecs.has(key)) return Promise.resolve(true);
+    const now = this.reads.now();
+    const hit = this.lifetimeCache.get(key);
+    if (hit !== undefined && now - hit.at < SPEC_LIFETIME_RECHECK_MS) return hit.lasts;
+    const lasts = this.reads.blobLifetime(blobId).then((life) => {
+      if (life === null) return null;
+      const keptMs = (life.endEpoch - life.currentEpoch - 1) * life.epochMs;
+      const ok = life.permanent && keptMs >= Number(until) * 1000 - now;
+      if (ok) {
+        this.lastingSpecs.add(key);
+        this.lifetimeCache.delete(key);
+      }
+      return ok;
+    });
+    this.lifetimeCache.set(key, { at: now, lasts });
+    return lasts;
   }
 
   /** One pool and its submissions, newest first; null when no such pool exists. */
