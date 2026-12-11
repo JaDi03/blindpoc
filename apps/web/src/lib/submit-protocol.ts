@@ -1,10 +1,14 @@
 /** Request and response shapes of the sponsored submit API, shared by the browser and the server. */
 
+import type { EnclaveIdentityConfig } from "@blindpoc/core/browser";
+
 /** Largest Seal ciphertext the sponsor stores on Walrus for one PoC. */
 export const MAX_CIPHERTEXT_BYTES = 256 * 1024;
 
 /** Public values the browser needs; the server validates every request against the same ones. */
 export interface SubmitPublicConfig {
+  /** Where the browser checks, on Sui, which enclave a PocBox is bound to. */
+  readonly enclave: EnclaveIdentityConfig;
   readonly pocBoxPackageId: string;
   readonly sealKeyServerIds: readonly string[];
   readonly sealThreshold: number;
@@ -15,6 +19,11 @@ export interface SubmitPublicConfig {
     readonly escrowAddress: string;
     readonly multicall3FromAddress: string;
   };
+}
+
+/** What `/api/submit/config` returns: the enclave object id, a hint the browser verifies on Sui. */
+export interface SubmitConfigResponse {
+  readonly enclaveId: string;
 }
 
 export interface PrepareBoxRequest {

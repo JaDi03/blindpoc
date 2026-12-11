@@ -28,6 +28,7 @@ const JOB = "7";
 type Uploaded = Extract<StoredBlobStep, { step: "uploaded" }>;
 
 class FakeChain implements SubmitChain {
+  readonly enclaveId = `0x${"e7".repeat(32)}`;
   readonly enclaveSuiAddress = ENCLAVE;
   readonly pocBoxPackageId = PACKAGE;
   readonly sealKeyServerIds = KEY_SERVERS;
@@ -391,13 +392,9 @@ void describe("sponsored submit service", () => {
     await createBox(service, randomSender(), "c");
   });
 
-  void it("publishes the values it validates against", () => {
+  void it("gives the browser only the enclave id, which the browser checks on Sui", () => {
     const { chain, service } = setup();
-    const config = service.publicConfig();
-    assert.equal(config.pocBoxPackageId, PACKAGE);
-    assert.deepEqual(config.sealKeyServerIds, KEY_SERVERS);
-    assert.equal(config.sealThreshold, 2);
-    assert.equal(config.arc.escrowAddress, chain.arc.escrowAddress);
+    assert.deepEqual(service.publicConfig(), { enclaveId: chain.enclaveId });
   });
 
   void it("reads the client only from the configured proxy header", () => {

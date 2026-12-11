@@ -3,7 +3,9 @@ import {
   BOUNTY_POOL_ABI,
   MULTICALL3_FROM_ABI,
   buildPoc,
+  EnclaveIdentityError,
   buildPocBoxSealIdWithNonce,
+  verifyEnclaveIdentity,
   type PocStep,
 } from "@blindpoc/core/browser";
 import { SealClient } from "@mysten/seal";
@@ -19,9 +21,12 @@ import {
   type ExecuteResponse,
   type PreparedBlobResponse,
   type PreparedTxResponse,
+  type SubmitConfigResponse,
   type SubmitErrorResponse,
   type SubmitPublicConfig,
 } from "../../lib/submit-protocol.ts";
+import { pinnedChain } from "../../config/pinned-chain.ts";
+import { pocBoxProblem } from "./box-check.ts";
 import { ARC_CHAIN } from "../../lib/wagmi-config.ts";
 
 const SEAL_NONCE_BYTES = 16;
@@ -99,9 +104,14 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function loadPublicConfig(): Promise<SubmitPublicConfig> {
-  return api<SubmitPublicConfig>("/api/submit/config");
+/** The chain values this page was built with, plus the server's hint of the current enclave object. */
+export async function loadPublicConfig(): Promise<SubmitPublicConfig> {
+  const { enclaveId } = await api<SubmitConfigResponse>("/api/submit/config");
+  if (typeof enclaveId !== "string") throw new SubmitFlowError("Submissions are paused right now.", true);
+  return pinnedChain(enclaveId);
 }
+
+const UNCONFIRMED = "We could not confirm that only the evaluator can open your PoC, so nothing was sent";
 
 /** Parses `{ "steps": [{ "caller", "to", "data", "value" }] }` (or a full PoC with `specHash`) into steps. */
 export function parseStepsJson(text: string): PocStep[] {
@@ -177,7 +187,10 @@ export async function readUsdcDecimals(config: Config, arc: SubmitPublicConfig["
 
 interface SessionState {
   key: Ed25519Keypair | null;
+  /** The enclave's Sui address, attested on Sui against the PCRs this page was built with. */
+  enclaveSuiAddress?: string;
   boxId?: string;
+  boxChecked?: boolean;
   ciphertext?: Uint8Array;
   deliverable?: Hex;
   jobId?: bigint;
@@ -192,6 +205,7 @@ interface SessionState {
  */
 export class SubmitSession {
   private readonly state: SessionState = { key: Ed25519Keypair.generate() };
+  private readonly sui = new SuiGrpcClient({ network: PUBLIC_NETWORK.suiNetwork, baseUrl: PUBLIC_NETWORK.suiGrpcUrl });
   private readonly config: Config;
   private readonly publicConfig: SubmitPublicConfig;
   private readonly poolId: bigint;
@@ -238,7 +252,11 @@ export class SubmitSession {
       if (pool.closedReason !== null) throw new SubmitFlowError(pool.closedReason, false);
       const built = buildPoc(pool.specHash, this.steps);
       this.state.deliverable = built.deliverable;
-      await this.stage("box", () => this.createBox());
+      await this.stage("box", async () => {
+        await this.verifyEnclave();
+        await this.createBox();
+        await this.checkBox();
+      });
       await this.stage("encrypt", () => this.encrypt(built.pocBytes));
       await this.stage("arc", () => this.submitOnArc(account, pool.bond));
     }
@@ -275,6 +293,36 @@ export class SubmitSession {
     return api<ExecuteResponse>("/api/submit/execute", { txBytes, senderSignature: signature });
   }
 
+  private async verifyEnclave(): Promise<void> {
+    if (this.state.enclaveSuiAddress !== undefined) return;
+    try {
+      const identity = await verifyEnclaveIdentity(this.sui, this.publicConfig.enclave);
+      this.state.enclaveSuiAddress = identity.enclaveSuiAddress;
+    } catch (err) {
+      if (err instanceof EnclaveIdentityError) throw new SubmitFlowError(`${UNCONFIRMED}: the evaluator enclave does not match this page.`, false);
+      throw new SubmitFlowError("Sui could not be reached to check the evaluator. Try again.", true);
+    }
+  }
+
+  private async checkBox(): Promise<void> {
+    const { boxId, enclaveSuiAddress } = this.state;
+    if (this.state.boxChecked === true) return;
+    if (boxId === undefined || enclaveSuiAddress === undefined) throw new SubmitFlowError("The box is missing.", false);
+    let object;
+    try {
+      ({ object } = await this.sui.getObject({ objectId: boxId, include: { json: true } }));
+    } catch {
+      throw new SubmitFlowError("Sui could not be reached to check the box. Try again.", true);
+    }
+    const problem = pocBoxProblem(object, {
+      packageId: this.publicConfig.pocBoxPackageId,
+      creator: this.requireKey().toSuiAddress(),
+      enclaveSuiAddress,
+    });
+    if (problem !== null) throw new SubmitFlowError(`${UNCONFIRMED}: ${problem}.`, false);
+    this.state.boxChecked = true;
+  }
+
   private async createBox(): Promise<void> {
     if (this.state.boxId !== undefined) return;
     const prepared = await api<PreparedTxResponse>("/api/submit/box", { sender: this.requireKey().toSuiAddress() });
@@ -285,9 +333,9 @@ export class SubmitSession {
 
   private async encrypt(pocBytes: Uint8Array): Promise<void> {
     if (this.state.ciphertext !== undefined || this.state.boxId === undefined) return;
-    const suiClient = new SuiGrpcClient({ network: PUBLIC_NETWORK.suiNetwork, baseUrl: PUBLIC_NETWORK.suiGrpcUrl });
+    if (this.state.boxChecked !== true) throw new SubmitFlowError(UNCONFIRMED + ".", false);
     const seal = new SealClient({
-      suiClient,
+      suiClient: this.sui,
       serverConfigs: this.publicConfig.sealKeyServerIds.map((objectId) => ({ objectId, weight: 1 })),
       verifyKeyServers: true,
     });

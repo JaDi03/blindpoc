@@ -121,6 +121,7 @@ export async function createSubmitChain(config: SubmitChainConfig): Promise<Subm
   };
 
   return {
+    enclaveId: enclave.enclaveId,
     enclaveSuiAddress: enclave.enclaveSuiAddress,
     pocBoxPackageId,
     sealKeyServerIds,

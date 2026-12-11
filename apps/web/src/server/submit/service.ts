@@ -8,6 +8,7 @@ import {
   type ExecuteResponse,
   type PreparedBlobResponse,
   type PreparedTxResponse,
+  type SubmitConfigResponse,
   type SubmitPublicConfig,
 } from "../../lib/submit-protocol.ts";
 import { SubmitError } from "./errors.ts";
@@ -42,6 +43,7 @@ export interface ExecutedTx {
 
 /** What the service needs from Sui, Walrus and Arc; `chain.ts` backs it with the real networks. */
 export interface SubmitChain {
+  readonly enclaveId: string;
   readonly enclaveSuiAddress: string;
   readonly pocBoxPackageId: string;
   /** Seal key servers the evaluator decrypts with, and how many of them a PoC needs. */
@@ -150,13 +152,8 @@ export class SubmitService {
     this.state = store.load();
   }
 
-  publicConfig(): SubmitPublicConfig {
-    return {
-      pocBoxPackageId: this.chain.pocBoxPackageId,
-      sealKeyServerIds: this.chain.sealKeyServerIds,
-      sealThreshold: this.chain.sealThreshold,
-      arc: this.chain.arc,
-    };
+  publicConfig(): SubmitConfigResponse {
+    return { enclaveId: this.chain.enclaveId };
   }
 
   // the daily limit is charged when the box is executed, the step the sponsor pays for
