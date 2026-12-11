@@ -189,12 +189,12 @@ void describe("pool source code publishing", () => {
     const walrus = fakeWalrus();
     const svc = service(walrus.publisher);
     const sourcesJson = goodSources();
-    const early = await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }));
+    const early = await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }, "client-a"));
     assert.equal(early.status, 409);
     await svc.publish({ specJson: goodSpec.specJson }, "client-a");
     const [a, b] = await Promise.all([
-      svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }),
-      svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }),
+      svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }, "client-a"),
+      svc.publishSources({ specJson: goodSpec.specJson, sourcesJson }, "client-a"),
     ]);
     assert.deepEqual(a, b);
     assert.equal(a.specHash, goodSpec.specHash);
@@ -209,7 +209,7 @@ void describe("pool source code publishing", () => {
     const raw = JSON.parse(goodSources()) as { sources: Record<string, string> };
     const first = Object.keys(raw.sources)[0] ?? "";
     raw.sources[first] = "contract Changed {}";
-    const err = await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: JSON.stringify(raw) }));
+    const err = await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: JSON.stringify(raw) }, "client-a"));
     assert.equal(err.status, 400);
     assert.equal(walrus.uploads.length, 1, "only the spec");
   });
@@ -217,9 +217,36 @@ void describe("pool source code publishing", () => {
   void it("refuses extra fields and non-canonical rules", async () => {
     const svc = service(fakeWalrus().publisher);
     const sourcesJson = goodSources();
-    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson, owner: "x" }))).status, 400);
-    assert.equal((await refusal(svc.publishSources({ specJson: ` ${goodSpec.specJson}`, sourcesJson }))).status, 400);
-    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: 1 }))).status, 400);
+    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson, owner: "x" }, "client-a"))).status, 400);
+    // rules not written exactly as buildSpec writes them hash to nothing published: refused before parsing
+    assert.equal((await refusal(svc.publishSources({ specJson: ` ${goodSpec.specJson}`, sourcesJson }, "client-a"))).status, 409);
+    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: 1 }, "client-a"))).status, 400);
+  });
+
+  void it("checks the published rules before parsing anything", async () => {
+    const svc = service(fakeWalrus().publisher);
+    const err = await refusal(svc.publishSources({ specJson: "{".repeat(200_000), sourcesJson: "[".repeat(1_000_000) }, "client-a"));
+    assert.equal(err.status, 409);
+    assert.equal(err.code, "spec_not_published");
+  });
+
+  void it("returns stored source code without verifying it again", async () => {
+    const walrus = fakeWalrus();
+    const svc = service(walrus.publisher);
+    await svc.publish({ specJson: goodSpec.specJson }, "client-a");
+    const first = await svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: goodSources() }, "client-a");
+    const again = await svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: "not json" }, "client-a");
+    assert.deepEqual(again, first);
+    assert.equal(walrus.uploads.length, 2);
+  });
+
+  void it("caps source uploads per client per minute and lets other clients through", async () => {
+    const svc = service(fakeWalrus().publisher);
+    for (let i = 0; i < 10; i += 1) {
+      assert.equal((await refusal(svc.publishSources({ specJson: "x", sourcesJson: "y" }, "192.0.2.1"))).status, 409);
+    }
+    assert.equal((await refusal(svc.publishSources({ specJson: "x", sourcesJson: "y" }, "192.0.2.1"))).status, 429);
+    assert.equal((await refusal(svc.publishSources({ specJson: "x", sourcesJson: "y" }, "192.0.2.2"))).status, 409);
   });
 
   void it("reports Walrus being down as retryable and stores nothing", async () => {
@@ -236,7 +263,7 @@ void describe("pool source code publishing", () => {
     const svc = service(publisher, undefined, store);
     await svc.publish({ specJson: goodSpec.specJson }, "client-a");
     fail = true;
-    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: goodSources() }))).status, 503);
+    assert.equal((await refusal(svc.publishSources({ specJson: goodSpec.specJson, sourcesJson: goodSources() }, "client-a"))).status, 503);
     assert.deepEqual(store.load().sources, {});
   });
 });

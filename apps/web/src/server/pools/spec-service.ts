@@ -1,5 +1,5 @@
 import { MAX_SPEC_BYTES, buildSpec, formatWalrusSpecUri, parseSpecJson, runPoc, type RunSpec } from "@blindpoc/core";
-import type { Hex } from "viem";
+import { keccak256, stringToBytes, type Hex } from "viem";
 import { SourceBundleError, verifySourceBundle } from "../../lib/source-bundle.ts";
 import { SubmitError } from "../submit/errors.ts";
 import { SHARED_CLIENT } from "../submit/http.ts";
@@ -43,9 +43,18 @@ export interface SpecPublishStateStore {
 export interface SpecPublishLimits {
   readonly dailyTotal: number;
   readonly dailyPerClient: number;
+  /** Source code uploads per minute for one client; each one parses and hashes every file. */
+  readonly sourcesPerMinutePerClient?: number;
+  /** Source code uploads per minute for everyone. */
+  readonly sourcesPerMinuteTotal?: number;
 }
 
-export const DEFAULT_SPEC_PUBLISH_LIMITS: SpecPublishLimits = { dailyTotal: 100, dailyPerClient: 10 };
+export const DEFAULT_SPEC_PUBLISH_LIMITS = {
+  dailyTotal: 100,
+  dailyPerClient: 10,
+  sourcesPerMinutePerClient: 10,
+  sourcesPerMinuteTotal: 60,
+} as const satisfies SpecPublishLimits;
 
 /** What the dry run reports: why the spec cannot run, or nothing when it runs cleanly. */
 export type DryRun = (spec: RunSpec, specHash: Hex) => Promise<string | null>;
@@ -84,6 +93,7 @@ export class SpecPublishService {
   private readonly lock = new Mutex();
   // shared with every other Walrus write the sponsor signs
   private readonly walrusLock: Mutex;
+  private sourcesMinute = { minute: -1, total: 0, perClient: new Map<string, number>() };
 
   constructor(
     publisher: SpecPublisher,
@@ -166,7 +176,7 @@ export class SpecPublishService {
    * Stores the source code of a spec this server published today, once per spec. The code must
    * verify against the spec's bytecode, so the sponsor never pays to store anything else.
    */
-  async publishSources(body: Record<string, unknown>): Promise<PublishedSources> {
+  async publishSources(body: Record<string, unknown>, client: string): Promise<PublishedSources> {
     if (Object.keys(body).some((key) => key !== "specJson" && key !== "sourcesJson")) {
       throw new SubmitError(400, "bad_request", "only specJson and sourcesJson are accepted");
     }
@@ -174,9 +184,20 @@ export class SpecPublishService {
     if (typeof specJson !== "string" || typeof sourcesJson !== "string") {
       throw new SubmitError(400, "bad_request", "specJson and sourcesJson must be strings");
     }
-    if (new TextEncoder().encode(specJson).byteLength > MAX_SPEC_BYTES) {
+    const specBytes = stringToBytes(specJson);
+    if (specBytes.byteLength > MAX_SPEC_BYTES) {
       throw new SubmitError(413, "too_large", "the spec is larger than 256 KiB");
     }
+    this.countSourcesRequest(client);
+    // cheap checks first: rules sent exactly as buildSpec writes them hash to their published specHash
+    const specHash = keccak256(specBytes).toLowerCase();
+    const today = this.today();
+    if (today.published[specHash] === undefined) {
+      throw new SubmitError(409, "spec_not_published", "publish these rules first, then their source code");
+    }
+    const stored = today.sources[specHash];
+    if (stored !== undefined) return stored;
+
     let built: ReturnType<typeof buildSpec>;
     try {
       built = buildSpec(parseSpecJson(specJson));
@@ -211,6 +232,19 @@ export class SpecPublishService {
       this.store.save(state);
       return published;
     });
+  }
+
+  private countSourcesRequest(client: string): void {
+    const minute = Math.floor(this.now() / 60_000);
+    if (this.sourcesMinute.minute !== minute) this.sourcesMinute = { minute, total: 0, perClient: new Map() };
+    const used = this.sourcesMinute.perClient.get(client) ?? 0;
+    const perClient = this.limits.sourcesPerMinutePerClient ?? DEFAULT_SPEC_PUBLISH_LIMITS.sourcesPerMinutePerClient;
+    const total = this.limits.sourcesPerMinuteTotal ?? DEFAULT_SPEC_PUBLISH_LIMITS.sourcesPerMinuteTotal;
+    if (this.sourcesMinute.total >= total || (client !== SHARED_CLIENT && used >= perClient)) {
+      throw new SubmitError(429, "rate_limited", "too many requests; wait a minute and retry");
+    }
+    this.sourcesMinute.total += 1;
+    this.sourcesMinute.perClient.set(client, used + 1);
   }
 
   private today(): SpecPublishState {
