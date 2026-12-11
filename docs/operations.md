@@ -11,9 +11,12 @@ restart, and shut it down. Every command assumes a fresh clone of this repositor
 | Enclave (`blindpoc-evaluator`) | Nitro Enclave on one EC2 instance | listens only on the instance's `127.0.0.1:3000` |
 | Host service | same EC2 instance, systemd | `packages/evaluator-host`, no open ports |
 | Enclave identity | Sui Testnet | `EnclaveConfig` (PCRs), `Enclave`, `AttestedEvmIdentity` |
+| Web | any server with Docker, or the same instance | `docker compose up -d --build` (README, Deploy) |
 
-The enclave's keys exist only in its memory. **Every enclave start produces a new identity**: it
-must be registered on Sui and rotated in as the signer on Arc before it can vote.
+The enclave's keys exist only in its memory. Its key seed leaves it only sealed with Seal, to an
+enclave running the same image, so a restart keeps the identity (section 5). A new image has a
+new identity: it is registered on Sui and rotated in as the signer on Arc (section 3) before it
+can vote.
 
 ## 1. Launch the instance
 
