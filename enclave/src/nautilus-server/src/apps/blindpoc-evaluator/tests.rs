@@ -19,6 +19,7 @@ use std::sync::Arc;
 use sui_crypto::ed25519::Ed25519PrivateKey as SuiEd25519PrivateKey;
 use sui_sdk_types::{Argument, Command, Input, ProgrammableTransaction};
 
+const TEST_SALT: &str = "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 const PARITY_FIXTURES_JSON: &str = include_str!("../../../../../parity/fixtures/cases.json");
 const VAULT_SPEC_JSON: &str =
     include_str!("../../../../../parity/fixtures/vulnerable-vault-spec.json");
@@ -739,7 +740,7 @@ fn test_boundary_caps_n_and_n_plus_1() {
     let spec_hash_hex = "0x8ce6b5454b648e2c62b5eab55701386034c790b92bfbb09b1699e25cf264d2d8";
     let step = |to: &str, data: &str| serde_json::json!({"caller": "attacker", "to": to, "data": data, "value": "0"});
     let accepted = |steps: Vec<Value>| {
-        let poc = serde_json::json!({"specHash": spec_hash_hex, "steps": steps});
+        let poc = serde_json::json!({"salt": TEST_SALT, "specHash": spec_hash_hex, "steps": steps});
         runner::parse_poc(&serde_json::to_vec(&poc).unwrap(), &names).is_ok()
     };
 
@@ -859,7 +860,7 @@ async fn test_t01_recorder_spec_rejected_without_leak() {
     // First confirm the recorder spec would leak calldata if executed directly without T-01 check.
     let parsed_recorder_spec = runner::parse_spec(recorder_spec_json.as_bytes()).unwrap();
     let recorder_poc = serde_json::to_vec(&serde_json::json!({
-        "specHash": format!("0x{}", Hex::encode(recorder_spec_hash)),
+        "salt": TEST_SALT, "specHash": format!("0x{}", Hex::encode(recorder_spec_hash)),
         "steps": [{
             "caller": "attacker",
             "to": "recorder",
@@ -961,7 +962,7 @@ fn test_t01_poc_spec_hash_validation() {
     ];
 
     let ok_poc = serde_json::to_vec(&serde_json::json!({
-        "specHash": valid_hash,
+        "salt": TEST_SALT, "specHash": valid_hash,
         "steps": [step]
     }))
     .unwrap();
@@ -969,21 +970,27 @@ fn test_t01_poc_spec_hash_validation() {
 
     let bad_pocs = [
         // Missing specHash (v1 format)
-        serde_json::json!({"steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "steps": [step]}),
         // Uppercase hex
-        serde_json::json!({"specHash": valid_hash.to_ascii_uppercase(), "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": valid_hash.to_ascii_uppercase(), "steps": [step]}),
         // Too short (62 hex)
-        serde_json::json!({"specHash": &valid_hash[..64], "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": &valid_hash[..64], "steps": [step]}),
         // Too long (66 hex)
-        serde_json::json!({"specHash": format!("{valid_hash}aa"), "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": format!("{valid_hash}aa"), "steps": [step]}),
         // Missing 0x prefix
-        serde_json::json!({"specHash": &valid_hash[2..], "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": &valid_hash[2..], "steps": [step]}),
         // Non-hex
-        serde_json::json!({"specHash": format!("0x{}", "z".repeat(64)), "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": format!("0x{}", "z".repeat(64)), "steps": [step]}),
         // Non-string specHash
-        serde_json::json!({"specHash": 123, "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": 123, "steps": [step]}),
+        // Missing salt (format before the salt)
+        serde_json::json!({"specHash": valid_hash, "steps": [step]}),
+        // Short, uppercase or non-string salt
+        serde_json::json!({"salt": "0x1234", "specHash": valid_hash, "steps": [step]}),
+        serde_json::json!({"salt": TEST_SALT.to_ascii_uppercase().replacen("0X", "0x", 1), "specHash": valid_hash, "steps": [step]}),
+        serde_json::json!({"salt": 7, "specHash": valid_hash, "steps": [step]}),
         // Extra root field alongside specHash and steps
-        serde_json::json!({"specHash": valid_hash, "steps": [step], "extra": 1}),
+        serde_json::json!({"salt": TEST_SALT, "specHash": valid_hash, "steps": [step], "extra": 1}),
     ];
     for bad in bad_pocs {
         let bytes = serde_json::to_vec(&bad).unwrap();

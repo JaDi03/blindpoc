@@ -12,7 +12,7 @@ import {
   pad,
   type Hex,
 } from "viem";
-import { CREATE_TARGET, PocValidationError, parsePoc, type Poc, type PocStep } from "./poc-format.ts";
+import { CREATE_TARGET, PocValidationError, parsePocSteps, type PocRun, type PocStep } from "./poc-format.ts";
 import {
   BLOCK_BASE_FEE,
   BLOCK_BLOB_BASE_FEE,
@@ -42,8 +42,10 @@ export {
   PocValidationError,
   buildPoc,
   parsePoc,
+  parsePocSteps,
   type BuiltPoc,
   type Poc,
+  type PocRun,
   type PocStep,
   type StepNames,
 } from "./poc-format.ts";
@@ -110,15 +112,13 @@ async function nativeBalance(evm: Evm, address: Hex): Promise<bigint> {
  * Runs the PoC against a fresh in-memory copy of the spec's contracts and reports, per listed
  * asset, what the scope lost and what the attacker gained. Same inputs give the same result.
  */
-export async function runPoc(spec: RunSpec, poc: Poc): Promise<RunResult> {
+export async function runPoc(spec: RunSpec, poc: PocRun): Promise<RunResult> {
   checkSpec(spec);
   const attackerAccount = spec.accounts[spec.attacker];
   if (attackerAccount === undefined) throw new PocValidationError("attacker is not an account");
-  const parsed = parsePoc(
-    {
-      specHash: poc.specHash,
-      steps: poc.steps.map((s) => ({ caller: s.caller, to: s.to, data: s.data, value: s.value.toString() })),
-    },
+  const parsed = parsePocSteps(
+    poc.specHash,
+    poc.steps.map((s) => ({ caller: s.caller, to: s.to, data: s.data, value: s.value.toString() })),
     { callers: [spec.attacker], contracts: spec.contracts.map((c) => c.name) },
   );
 

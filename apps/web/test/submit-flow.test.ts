@@ -12,8 +12,16 @@ void describe("exploit input", () => {
     const built = buildPoc(SPEC, steps);
     assert.equal(
       built.pocJson,
-      `{"specHash":"${SPEC}","steps":[{"caller":"attacker","to":"vault","data":"0x1234","value":"5"}]}`,
+      `{"specHash":"${SPEC}","salt":"${built.poc.salt}","steps":[{"caller":"attacker","to":"vault","data":"0x1234","value":"5"}]}`,
     );
+  });
+
+  void it("ignores a salt pasted with the steps, so every PoC gets a fresh one", () => {
+    const pasted = `0x${"00".repeat(32)}`;
+    const steps = parseStepsJson(
+      `{ "salt": "${pasted}", "steps": [{ "caller": "attacker", "to": "vault", "data": "0x", "value": "0" }] }`,
+    );
+    assert.notEqual(buildPoc(SPEC, steps).poc.salt, pasted);
   });
 
   void it("refuses malformed input before anything is signed", () => {

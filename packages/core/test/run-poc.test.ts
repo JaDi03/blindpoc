@@ -137,7 +137,8 @@ const tokenSetup: PocStep[] = [
 ];
 const tokenSpecFull: RunSpec = { ...tokenSpec, setup: tokenSetup };
 
-const poc = (...steps: PocStep[]) => ({ specHash: SPEC_HASH, steps });
+const SALT = `0x${"5a".repeat(32)}` as const;
+const poc = (...steps: PocStep[]) => ({ specHash: SPEC_HASH, salt: SALT, steps });
 const outcome = (result: Awaited<ReturnType<typeof runPoc>>, asset: string) => {
   const found = result.assets.find((a) => a.asset === asset);
   assert.ok(found !== undefined, `asset ${asset} measured`);
@@ -464,6 +465,7 @@ void describe("parsePoc & buildPoc (v3)", () => {
     const parsed = parsePoc(
       {
         specHash: SPEC_HASH,
+        salt: SALT,
         steps: [ok, { ...ok, to: `0x${"ab".repeat(20)}` }, { ...ok, to: "new", data: "0x6000" }],
       },
       names,
@@ -473,30 +475,46 @@ void describe("parsePoc & buildPoc (v3)", () => {
   });
 
   void it("refuses missing, uppercase or mismatched specHash", () => {
-    refuses({ steps: [ok] });
-    refuses({ specHash: SPEC_HASH.toUpperCase(), steps: [ok] });
-    refuses({ specHash: `0x${"11".repeat(32)}`, steps: [ok] }, SPEC_HASH);
+    refuses({ salt: SALT, steps: [ok] });
+    refuses({ specHash: SPEC_HASH.toUpperCase(), salt: SALT, steps: [ok] });
+    refuses({ specHash: `0x${"11".repeat(32)}`, salt: SALT, steps: [ok] }, SPEC_HASH);
+  });
+
+  void it("refuses a PoC without its salt, or with a malformed one", () => {
+    refuses({ specHash: SPEC_HASH, steps: [ok] });
+    refuses({ specHash: SPEC_HASH, salt: "0x1234", steps: [ok] });
+    refuses({ specHash: SPEC_HASH, salt: SALT.toUpperCase().replace("0X", "0x"), steps: [ok] });
+    refuses({ specHash: SPEC_HASH, salt: 7, steps: [ok] });
   });
 
   void it("refuses bad steps", () => {
-    refuses({ specHash: SPEC_HASH, steps: Array.from({ length: MAX_STEPS + 1 }, () => ok) });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, caller: "honest" }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: "unknown" }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: `0x${"AB".repeat(20)}` }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ caller: "attacker", data: "0x", value: "0" }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, extra: 1 }] });
-    refuses({ specHash: SPEC_HASH, steps: [ok], owner: "x" });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, value: "-1" }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, data: "0x0" }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, data: `0x${"00".repeat(8 * 1024 + 1)}` }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: "new", data: "0x" }] });
-    refuses({ specHash: SPEC_HASH, steps: [{ ...ok, to: "new", data: `0x${"00".repeat(24 * 1024 + 1)}` }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: Array.from({ length: MAX_STEPS + 1 }, () => ok) });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, caller: "honest" }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, to: "unknown" }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, to: `0x${"AB".repeat(20)}` }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ caller: "attacker", data: "0x", value: "0" }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, extra: 1 }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [ok], owner: "x" });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, value: "-1" }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, data: "0x0" }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, data: `0x${"00".repeat(8 * 1024 + 1)}` }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, to: "new", data: "0x" }] });
+    refuses({ specHash: SPEC_HASH, salt: SALT, steps: [{ ...ok, to: "new", data: `0x${"00".repeat(24 * 1024 + 1)}` }] });
   });
 
   void it("builds canonical PoC v3 bytes and the sha256 deliverable", () => {
     const built = buildPoc(SPEC_HASH, [{ caller: "attacker", to: "vault", data: "0xd0e30db0", value: 10n }]);
     assert.equal(built.deliverable, sha256(built.pocBytes).toLowerCase());
     assert.deepEqual(parsePoc(JSON.parse(built.pocJson) as unknown, names, SPEC_HASH), built.poc);
+  });
+
+  void it("gives the same steps a different deliverable each time, so a guess cannot be confirmed", () => {
+    const steps = [{ caller: "attacker", to: "vault", data: "0xd0e30db0" as Hex, value: 10n }];
+    const a = buildPoc(SPEC_HASH, steps);
+    const b = buildPoc(SPEC_HASH, steps);
+    assert.notEqual(a.deliverable, b.deliverable);
+    assert.match(a.poc.salt, /^0x[0-9a-f]{64}$/);
+    assert.equal(buildPoc(SPEC_HASH, steps, SALT).deliverable, buildPoc(SPEC_HASH, steps, SALT).deliverable);
   });
 });
 

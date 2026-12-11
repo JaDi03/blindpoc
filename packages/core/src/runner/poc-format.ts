@@ -27,6 +27,8 @@ export interface PocStep {
 
 export interface Poc {
   readonly specHash: Hex;
+  /** 32 random bytes, so nobody can confirm a guessed PoC against its public deliverable. */
+  readonly salt: Hex;
   readonly steps: readonly PocStep[];
 }
 
@@ -129,17 +131,30 @@ export function assertLowerHex32(value: unknown, label: string): Hex {
 export function parsePoc(input: unknown, names: StepNames, expectedSpecHash?: Hex): Poc {
   if (!isRecord(input)) throw new PocValidationError("poc must be an object");
   const keys = Object.keys(input);
-  if (keys.length !== 2 || !("specHash" in input) || !("steps" in input)) {
-    throw new PocValidationError("poc accepts only the fields specHash and steps");
+  if (keys.length !== 3 || !("specHash" in input) || !("salt" in input) || !("steps" in input)) {
+    throw new PocValidationError("poc accepts only the fields specHash, salt and steps");
   }
-  const specHash = assertLowerHex32(input.specHash, "poc specHash");
+  const salt = assertLowerHex32(input.salt, "poc salt");
+  return { ...parsePocSteps(input.specHash, input.steps, names, expectedSpecHash), salt };
+}
+
+/** The steps a PoC runs and the spec they target; a dry run needs no salt. */
+export type PocRun = Pick<Poc, "specHash" | "steps">;
+
+/** Checks the specHash and steps of a PoC, the part the evaluator runs. */
+export function parsePocSteps(
+  rawSpecHash: unknown,
+  steps: unknown,
+  names: StepNames,
+  expectedSpecHash?: Hex,
+): PocRun {
+  const specHash = assertLowerHex32(rawSpecHash, "poc specHash");
   if (expectedSpecHash !== undefined) {
     const normalizedExpected = assertLowerHex32(expectedSpecHash, "expected specHash");
     if (specHash !== normalizedExpected) {
       throw new PocValidationError("PoC specHash does not match description specHash");
     }
   }
-  const steps = input.steps;
   if (!Array.isArray(steps)) throw new PocValidationError("steps must be an array");
   if (steps.length === 0 || steps.length > MAX_STEPS) {
     throw new PocValidationError(`steps must have 1 to ${String(MAX_STEPS)} items`);
@@ -150,9 +165,18 @@ export function parsePoc(input: unknown, names: StepNames, expectedSpecHash?: He
   };
 }
 
-/** Builds a canonical PoC v3 JSON payload and its sha256 deliverable commitment. */
-export function buildPoc(specHash: Hex, steps: readonly PocStep[]): BuiltPoc {
+function randomSalt(): Hex {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * Builds a canonical PoC v3 JSON payload and its sha256 deliverable commitment. The salt is fresh
+ * for every PoC unless a test passes one.
+ */
+export function buildPoc(specHash: Hex, steps: readonly PocStep[], salt: Hex = randomSalt()): BuiltPoc {
   const validSpecHash = assertLowerHex32(specHash, "poc specHash");
+  const validSalt = assertLowerHex32(salt, "poc salt");
   if (steps.length === 0 || steps.length > MAX_STEPS) {
     throw new PocValidationError(`steps must have 1 to ${String(MAX_STEPS)} items`);
   }
@@ -167,7 +191,7 @@ export function buildPoc(specHash: Hex, steps: readonly PocStep[]): BuiltPoc {
     return { caller: step.caller, to: step.to, data: step.data, value: step.value.toString() };
   });
 
-  const pocJson = JSON.stringify({ specHash: validSpecHash, steps: serializedSteps });
+  const pocJson = JSON.stringify({ specHash: validSpecHash, salt: validSalt, steps: serializedSteps });
   const pocBytes = stringToBytes(pocJson);
   if (pocBytes.byteLength > MAX_POC_BYTES) {
     throw new PocValidationError(`poc exceeds maximum of ${String(MAX_POC_BYTES)} bytes`);
@@ -176,6 +200,7 @@ export function buildPoc(specHash: Hex, steps: readonly PocStep[]): BuiltPoc {
   return {
     poc: {
       specHash: validSpecHash,
+      salt: validSalt,
       steps: steps.map((s) => ({ caller: s.caller, to: s.to, data: s.data, value: s.value })),
     },
     pocJson,
