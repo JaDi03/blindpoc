@@ -1,46 +1,128 @@
 .stack {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: calc(var(--space-8) * 2);
 }
 
+/* the first view carries the page: one headline, one sentence, two actions */
 .hero {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding-block: var(--space-4) var(--space-6);
-  border-block-end: var(--border-strong);
+  align-items: center;
+  min-height: min(80vh, 40rem);
+  padding-block: var(--space-8);
 }
 
-.hero h1 {
-  font-size: clamp(1.75rem, 1.2rem + 2.4vw, 2.5rem);
-  line-height: 1.15;
-  max-width: 22ch;
+@media (max-width: 48rem) {
+  .hero {
+    min-height: auto;
+    padding-block: var(--space-8) var(--space-6);
+  }
+}
+
+/* the ciphertext runs edge to edge of the window, past the page column */
+.cipher {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: 100vw;
+  margin-left: -50vw;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.9;
+  color: var(--color-text-primary);
+  opacity: 0.07;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  mask-image: radial-gradient(ellipse at 70% 50%, #000 20%, transparent 75%);
+}
+
+.cipher div {
+  animation: drift 60s linear infinite;
+}
+
+.cipher div:nth-child(even) {
+  animation-direction: reverse;
+}
+
+@keyframes drift {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cipher div {
+    animation: none;
+  }
+}
+
+.heroText {
+  position: relative;
+}
+
+.heroText h1 {
+  font-size: clamp(2.25rem, 1.4rem + 4vw, 4.25rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  max-width: 14ch;
+  margin-block-end: var(--space-4);
   text-wrap: balance;
 }
 
 .lead {
-  font-size: 1.125rem;
-  line-height: 1.55;
-  max-width: 62ch;
+  font-size: clamp(1.0625rem, 1rem + 0.4vw, 1.3rem);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  max-width: 40ch;
+  margin-block-end: var(--space-8);
   text-wrap: pretty;
 }
 
-.sides {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-  gap: var(--space-2) var(--space-8);
-  max-width: 62ch;
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
 }
 
-.sides strong {
+.primary,
+.secondary {
+  display: inline-block;
+  padding: 0.85rem 1.4rem;
+  font-weight: 700;
+  text-decoration: none;
+  border: 2px solid var(--color-accent-solid);
+}
+
+.primary {
+  background-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+}
+
+.primary:hover {
+  background-color: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
+}
+
+.secondary {
+  border-color: var(--color-text-primary);
+  color: var(--color-text-primary);
+}
+
+.secondary:hover {
+  border-color: var(--color-accent-solid);
   color: var(--color-accent-solid);
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-6);
 }
 
 .steps {
@@ -49,52 +131,42 @@
   margin: 0;
   counter-reset: step;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: var(--space-6);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-8);
 }
 
 .steps li {
   counter-increment: step;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
 
 /* the order is the point of this list, so the number leads each step */
 .steps li::before {
   content: counter(step);
-  font-size: 2rem;
-  font-weight: 700;
+  font-size: 1.75rem;
+  font-weight: 800;
   line-height: 1;
   color: var(--color-accent-solid);
+  margin-block-end: var(--space-2);
 }
 
-.steps p,
-.points p,
-.columns p {
+.steps h3 {
+  font-size: 1rem;
+}
+
+.steps p {
   color: var(--color-text-secondary);
-  text-wrap: pretty;
 }
 
-.points {
+.trust {
   list-style: none;
   padding: 0;
   margin: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-  gap: var(--space-6);
-}
-
-.points li,
-.columns > div {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-}
-
-.columns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: var(--space-6) var(--space-8);
-  max-width: 56rem;
+  gap: var(--space-3);
+  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.2rem);
+  font-weight: 600;
 }
