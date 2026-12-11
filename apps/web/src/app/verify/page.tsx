@@ -5,7 +5,8 @@ import { HashValue } from "../../components/HashValue.tsx";
 import { buildArcAddressUrl, buildArcTxUrl, buildWalrusBlobUrl } from "../../config/network.ts";
 import { chainViews, publicArcAddresses, verdictRecords } from "../../server/chain/instance.ts";
 import type { VerifiedVerdictRecord } from "../../server/chain/verdict-records.ts";
-import type { EnclaveView, JobDetail } from "../../server/chain/views.ts";
+import type { EnclaveView, JobDetail, VerdictSummary } from "../../server/chain/views.ts";
+import { parseExampleJobs } from "../../lib/verify-examples.ts";
 import { CheckInBrowser } from "./CheckInBrowser.tsx";
 import styles from "./Verify.module.css";
 
@@ -51,6 +52,37 @@ async function lookUp(raw: string | undefined): Promise<Lookup> {
   } catch (error) {
     return { kind: "error", value, error };
   }
+}
+
+async function loadExamples(): Promise<VerdictSummary[]> {
+  const jobIds = parseExampleJobs(process.env.VERIFY_EXAMPLE_JOBS);
+  if (jobIds.length === 0) return [];
+  try {
+    return await chainViews().verdictsFor(jobIds);
+  } catch {
+    return [];
+  }
+}
+
+/** Example verdicts chosen by the operator, so a visitor can check one without knowing a job number. */
+function Examples({ verdicts, current }: { readonly verdicts: readonly VerdictSummary[]; readonly current: string }) {
+  if (verdicts.length === 0) return null;
+  return (
+    <section aria-labelledby="examples" className={styles.examples}>
+      <h2 id="examples">Or pick an example</h2>
+      <ul className={styles.exampleList}>
+        {verdicts.map((v) => (
+          <li key={v.jobId}>
+            <Link href={`/verify?job=${v.jobId}`} aria-current={current === v.jobId ? "page" : undefined}>
+              Job #{v.jobId}
+            </Link>{" "}
+            in bounty #{v.poolId}:{" "}
+            <span className={v.pass ? styles.passText : styles.failText}>{v.pass ? "PoC confirmed" : "PoC rejected"}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function signerText(attested: string | null, signer: string): string {
@@ -177,7 +209,7 @@ function Result({ found }: { found: Found }) {
 export default async function VerifyPage({ searchParams }: VerifyPageProps) {
   const params = await searchParams;
   const raw = Array.isArray(params.job) ? params.job[0] : params.job;
-  const lookup = await lookUp(raw);
+  const [lookup, examples] = await Promise.all([lookUp(raw), loadExamples()]);
   const value = lookup.kind === "none" ? "" : lookup.value;
 
   return (
@@ -185,8 +217,8 @@ export default async function VerifyPage({ searchParams }: VerifyPageProps) {
       <div className="pageHead">
         <h1>Check a verdict</h1>
         <p className="proseMeasure">
-          Every verdict is signed inside the attested enclave and settled on Arc. Enter a job number to check its
-          signature, its public record and that the record holds no PoC.
+          Every verdict is signed inside the attested enclave and settled on Arc. Enter a job number, or pick one
+          below, to check its signature, its public record and that the record holds no PoC.
         </p>
       </div>
 
@@ -211,6 +243,8 @@ export default async function VerifyPage({ searchParams }: VerifyPageProps) {
           </p>
         ) : null}
       </form>
+
+      <Examples verdicts={examples} current={value} />
 
       {lookup.kind === "unknown" ? <p className="proseMeasure">There is no BlindPoC job #{lookup.value} on Arc.</p> : null}
       {lookup.kind === "error" ? <ChainError error={lookup.error} /> : null}

@@ -233,3 +233,51 @@ void describe("ChainViews.listJobsBy", () => {
     assert.deepEqual(await views.listJobsBy(OWNER), []);
   });
 });
+
+void describe("ChainViews.verdictsFor", () => {
+  const verdict = (pass: boolean) => ({ txHash: TX, blockNumber: 30n, pass, verdictHash: TX });
+  const entry = (jobId: bigint, poolId: bigint): IndexedEntry => ({ poolId, jobId, whitehat: HACKER, txHash: TX, blockNumber: 11n });
+
+  // only the index may be read: a list of examples must not cost one chain call per job
+  function onlyIndex(entries: IndexedEntry[], jobs: [string, IndexedJobEvents][]): ChainViews {
+    const fail = () => Promise.reject(new Error("no chain read expected"));
+    return new ChainViews({
+      refreshIndex: () =>
+        Promise.resolve<ArcIndexSnapshot>({
+          scannedTo: 20n,
+          refreshedAt: 1,
+          pools: new Map(),
+          entries: new Map(entries.map((e) => [e.jobId.toString(), e])),
+          jobs: new Map(jobs),
+        }),
+      getPool: fail,
+      getJob: fail,
+      getSubmittedBoxId: fail,
+      readBox: fail,
+      getUsdcDecimals: fail,
+      verifyEnclave: fail,
+      readBlob: fail,
+      now: () => 0,
+    });
+  }
+
+  void it("gives each chosen job its result, in the given order, and skips jobs without a verdict", async () => {
+    const views = onlyIndex(
+      [entry(8n, 4n), entry(9n, 5n), entry(10n, 5n), entry(11n, 5n)],
+      [
+        ["8", { verdict: verdict(true) }],
+        ["9", { verdict: verdict(false) }],
+        ["10", { verdict: verdict(true) }],
+        ["11", { submitted: { txHash: TX, blockNumber: 12n, provider: HACKER } }],
+      ],
+    );
+    assert.deepEqual(await views.verdictsFor(["10", "9", "11", "99"]), [
+      { jobId: "10", poolId: "5", pass: true },
+      { jobId: "9", poolId: "5", pass: false },
+    ]);
+  });
+
+  void it("is empty when no job is chosen", async () => {
+    assert.deepEqual(await onlyIndex([entry(7n, 1n)], []).verdictsFor([]), []);
+  });
+});

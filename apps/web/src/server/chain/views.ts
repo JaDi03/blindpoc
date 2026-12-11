@@ -84,6 +84,12 @@ export interface JobSummary {
   readonly handover: (ChainRef & { readonly suiDigest: Hex }) | null;
 }
 
+export interface VerdictSummary {
+  readonly jobId: string;
+  readonly poolId: string;
+  readonly pass: boolean;
+}
+
 export interface JobDetail extends JobSummary {
   readonly box: BoxState | null;
 }
@@ -236,6 +242,18 @@ export class ChainViews {
     const jobs: JobSummary[] = [];
     for (const entry of entries) jobs.push(await this.summarizeJob(snapshot, entry.jobId));
     return jobs;
+  }
+
+  /** The result of each chosen job, in the given order, skipping jobs without a verdict. Reads only the index. */
+  async verdictsFor(jobIds: readonly string[]): Promise<VerdictSummary[]> {
+    const snapshot = await this.reads.refreshIndex();
+    return jobIds.flatMap((jobId) => {
+      const entry = snapshot.entries.get(jobId);
+      const verdict = snapshot.jobs.get(jobId)?.verdict;
+      return entry === undefined || verdict === undefined
+        ? []
+        : [{ jobId, poolId: entry.poolId.toString(), pass: verdict.pass }];
+    });
   }
 
   private async summarizeJob(snapshot: ArcIndexSnapshot, jobId: bigint): Promise<JobSummary> {

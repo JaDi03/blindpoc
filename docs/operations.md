@@ -183,6 +183,8 @@ the web block, with these values:
 - `SUBMIT_STATE_PATH=/home/ec2-user/.blindpoc-web/submit-state.json`,
   `POOL_SPEC_STATE_PATH=/home/ec2-user/.blindpoc-web/pool-spec-state.json`,
   `ARC_INDEX_STATE_PATH=/home/ec2-user/.blindpoc-web/arc-index.json`.
+- `VERIFY_EXAMPLE_JOBS`: job numbers offered as examples on `/verify`, such as `10,9`; pick ones
+  signed by the enclave registered today, one confirmed and one rejected.
 
 ```bash
 sudo cp apps/web/deploy/blindpoc-web.service /etc/systemd/system/
