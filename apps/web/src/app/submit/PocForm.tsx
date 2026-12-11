@@ -4,7 +4,7 @@ import { MAX_STEPS, parseSpecJson, specContractAddresses, type PocStep } from "@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toFunctionSignature, type AbiParameter } from "viem";
 import { readArtifact, type Artifact } from "../pools/new/spec-builder.ts";
-import type { ProjectSourceFile } from "./foundry-project.ts";
+import type { ProjectSourceFile } from "./source-archive.ts";
 import { buildPocSteps, callableFunctions, type BountyContract, type PocStepDraft } from "./poc-builder.ts";
 import styles from "./Submit.module.css";
 
@@ -12,7 +12,7 @@ import styles from "./Submit.module.css";
 export interface PocFormCode {
   readonly specJson: string;
   readonly contracts: readonly BountyContract[];
-  /** Every verified source file of the bounty, once, for the Foundry project download. */
+  /** Every verified source file of the bounty, once, for the source download. */
   readonly files: readonly ProjectSourceFile[];
 }
 

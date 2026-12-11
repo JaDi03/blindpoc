@@ -25,7 +25,7 @@ import {
 } from "./submit-flow.ts";
 import { wagmiConfig } from "../../lib/wagmi-config.ts";
 import { PocForm, type PocFormCode, type PocFormResult } from "./PocForm.tsx";
-import { FoundryDownload } from "./FoundryDownload.tsx";
+import { SourceDownload } from "./SourceDownload.tsx";
 import { TryPoc } from "./TryPoc.tsx";
 import styles from "./Submit.module.css";
 
@@ -447,7 +447,7 @@ function SubmitForm({ initialPoolId, rules, code }: SubmitClientProps) {
         {rules !== null && pool !== null ? (
           <>
             <TryPoc specJson={rules} specHash={pool.specHash} steps={exploitCheck.steps} disabled={running || lockedSession} />
-            <FoundryDownload poolId={pool.id.toString()} specJson={rules} steps={exploitCheck.steps} sources={code?.files ?? []} />
+            <SourceDownload poolId={pool.id.toString()} sources={code?.files ?? []} />
           </>
         ) : null}
       </section>
