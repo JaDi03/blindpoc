@@ -6,6 +6,7 @@ pub mod eip712;
 pub mod handover;
 pub mod runner;
 pub mod seal;
+pub mod seed;
 pub mod verdict;
 
 use crate::common::{to_signed_response, IntentMessage, ProcessDataRequest, ProcessedDataResponse};

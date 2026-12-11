@@ -123,6 +123,7 @@ fn test_state() -> Arc<AppState> {
         eph_kp: Ed25519KeyPair::from(priv_key),
         evm_kp: Secp256k1KeyPair::generate(&mut rand::thread_rng()),
         sui_kp_bytes: seed,
+        sealed_seed: String::new(),
         eval_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
         api_key: String::new(),
     })
@@ -2006,4 +2007,187 @@ async fn test_arc_rpc_transport_failure_is_retryable_503() {
 
     let rejected = EnclaveError::GenericError("rejected".to_string()).into_response();
     assert_eq!(rejected.status(), axum::http::StatusCode::BAD_REQUEST);
+}
+
+mod seed_tests {
+    use crate::apps::blindpoc_evaluator::seal::{enclave_sui_address, SEAL_CONFIG};
+    use crate::apps::blindpoc_evaluator::seed::*;
+    use fastcrypto::traits::KeyPair;
+    use seal_sdk::EncryptedObject;
+    use sui_sdk_types::{Address, Command, Input};
+
+    const IMAGE: ImagePcrs = ImagePcrs([[0xaa; PCR_BYTES]; 3]);
+    const OTHER_IMAGE: ImagePcrs =
+        ImagePcrs([[0xaa; PCR_BYTES], [0xbb; PCR_BYTES], [0xaa; PCR_BYTES]]);
+
+    fn sealed_for(keys: &EnclaveKeys) -> EncryptedObject {
+        parse_sealed_seed(&seal_seed(keys, &IMAGE).expect("seal"), &IMAGE).expect("parse")
+    }
+
+    fn hex_of(sealed: &EncryptedObject) -> String {
+        <fastcrypto::encoding::Hex as fastcrypto::encoding::Encoding>::encode(
+            bcs::to_bytes(sealed).unwrap(),
+        )
+    }
+
+    #[test]
+    fn same_seed_gives_the_same_identity_and_another_seed_does_not() {
+        let a = EnclaveKeys::from_seed([7u8; 32]).unwrap();
+        let b = EnclaveKeys::from_seed([7u8; 32]).unwrap();
+        let c = EnclaveKeys::from_seed([8u8; 32]).unwrap();
+        assert_eq!(a.ed25519_pk(), b.ed25519_pk());
+        assert_eq!(a.evm_kp.public().as_ref(), b.evm_kp.public().as_ref());
+        assert_ne!(a.ed25519_pk(), c.ed25519_pk());
+        assert_ne!(a.evm_kp.public().as_ref(), c.evm_kp.public().as_ref());
+        assert_eq!(a.sui_address(), enclave_sui_address(&a.seed));
+    }
+
+    #[test]
+    fn a_sealed_seed_is_bound_to_its_own_key_and_package() {
+        let keys = EnclaveKeys::random().unwrap();
+        let sealed = sealed_for(&keys);
+        assert_eq!(sealed.id, seed_id(&IMAGE, &keys.ed25519_pk()));
+        assert_eq!(sealed.package_id, SEAL_CONFIG.original_package_id);
+        assert_eq!(sealed.threshold as usize, SEAL_CONFIG.key_servers.len());
+        assert!(accept_seed(&sealed, &keys.seed, &IMAGE).is_ok());
+    }
+
+    #[test]
+    fn the_seed_identity_is_the_layout_seal_approve_checks() {
+        let pcrs = ImagePcrs([[1u8; PCR_BYTES], [2u8; PCR_BYTES], [3u8; PCR_BYTES]]);
+        let id = seed_id(&pcrs, &[4u8; 32]);
+        let mut expected = SEED_ID_PREFIX.to_vec();
+        for byte in [1u8, 2, 3] {
+            expected.extend_from_slice(&[byte; PCR_BYTES]);
+        }
+        expected.extend_from_slice(&[4u8; 32]);
+        assert_eq!(id, expected);
+    }
+
+    #[test]
+    fn refuses_a_seed_sealed_to_another_image() {
+        let keys = EnclaveKeys::random().unwrap();
+        let foreign = seal_seed(&keys, &OTHER_IMAGE).unwrap();
+        assert!(parse_sealed_seed(&foreign, &IMAGE).is_err());
+        let foreign = parse_sealed_seed(&foreign, &OTHER_IMAGE).unwrap();
+        assert!(accept_seed(&foreign, &keys.seed, &IMAGE).is_err());
+    }
+
+    #[test]
+    fn refuses_a_seed_that_is_not_the_one_its_identity_names() {
+        let genuine = EnclaveKeys::random().unwrap();
+        let sealed = sealed_for(&genuine);
+        let chosen = EnclaveKeys::random().unwrap();
+        assert!(accept_seed(&sealed, &chosen.seed, &IMAGE).is_err());
+        assert!(accept_seed(&sealed, &genuine.seed[..31], &IMAGE).is_err());
+    }
+
+    #[test]
+    fn refuses_a_sealed_seed_of_another_package_or_identity() {
+        let keys = EnclaveKeys::random().unwrap();
+        let mut other_package = sealed_for(&keys);
+        other_package.package_id = Address::new([9u8; 32]);
+        assert!(parse_sealed_seed(&hex_of(&other_package), &IMAGE).is_err());
+        let mut box_identity = sealed_for(&keys);
+        box_identity.id = vec![1u8; 40];
+        assert!(parse_sealed_seed(&hex_of(&box_identity), &IMAGE).is_err());
+        let mut old_identity = sealed_for(&keys);
+        old_identity.id = [SEED_ID_PREFIX, &keys.ed25519_pk()[..]].concat();
+        assert!(parse_sealed_seed(&hex_of(&old_identity), &IMAGE).is_err());
+        assert!(parse_sealed_seed("zz", &IMAGE).is_err());
+    }
+
+    #[test]
+    fn asks_seal_with_both_attested_keys_read_only() {
+        let ptb = seed_seal_approve_ptb(
+            Address::new([1u8; 32]),
+            &seed_id(&IMAGE, &[2u8; 32]),
+            (Address::new([3u8; 32]), 5),
+            (Address::new([4u8; 32]), 6),
+        )
+        .unwrap();
+        assert_eq!(ptb.inputs.len(), 3);
+        for input in &ptb.inputs[1..] {
+            assert!(matches!(input, Input::Shared { mutable: false, .. }));
+        }
+        let Command::MoveCall(call) = &ptb.commands[0] else {
+            panic!("move call")
+        };
+        assert_eq!(call.module.as_str(), "enclave_seed");
+        assert_eq!(call.function.as_str(), "seal_approve");
+    }
+
+    #[test]
+    fn completing_without_a_request_is_refused() {
+        let keys = EnclaveKeys::random().unwrap();
+        let restore = SeedRestore::new(sealed_for(&keys), EnclaveKeys::random().unwrap(), IMAGE);
+        let err = restore
+            .complete(&RestoreCompleteRequest {
+                seal_responses: "00".to_string(),
+            })
+            .err()
+            .expect("refused");
+        assert!(err.to_string().contains("No pending restore request"));
+    }
+
+    // the host treats 4xx as final and 5xx as "try later": while the seed is recovered, the
+    // evaluator routes must say "try later" or a paid owner's handover is dropped for good
+    #[tokio::test]
+    async fn the_recovery_router_asks_to_retry_every_evaluator_route() {
+        let boot = EnclaveKeys::random().unwrap();
+        let sealed = sealed_for(&EnclaveKeys::random().unwrap());
+        let restore = std::sync::Arc::new(SeedRestore::new(sealed, boot, IMAGE));
+        let app = crate::build_recovery_router(
+            super::test_state(),
+            restore,
+            "ab".repeat(32),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service())
+                .await
+                .unwrap()
+        });
+        let client = reqwest::Client::new();
+
+        for path in [
+            "/evaluate",
+            "/handover",
+            "/init_seal_fetch",
+            "/process_data",
+        ] {
+            let res = client
+                .post(format!("{base}{path}"))
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "{path}"
+            );
+        }
+        for path in ["/health_check", "/sealed_seed"] {
+            let res = client.get(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(
+                res.status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "{path}"
+            );
+        }
+        let status: serde_json::Value = client
+            .get(format!("{base}/seed_status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["state"], "restoring");
+        assert_eq!(status["bootPublicKey"], "ab".repeat(32));
+    }
 }
