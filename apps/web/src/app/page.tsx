@@ -9,19 +9,19 @@ export const dynamic = "force-dynamic";
 const STEPS = [
   {
     title: "The project locks the payout",
-    text: "It uploads its compiled contracts, sets the rules of what counts as broken, and locks the USDC for each payout on Arc.",
+    text: "It uploads its compiled contracts, sets the rules of what counts as broken, and locks the USDC for each payout in a contract on Arc.",
   },
   {
     title: "The researcher sends an encrypted PoC",
-    text: "They build the PoC from the contract's functions and try it in their browser first. It is encrypted before it leaves the browser and stored on Walrus.",
+    text: "They build the PoC from the contract's functions and try it in their browser first. It is encrypted with Seal before it leaves the browser and stored on Walrus.",
   },
   {
     title: "An enclave runs it in private",
-    text: "Only an attested enclave on AWS Nitro can decrypt the PoC. It runs it against the rules and signs the verdict.",
+    text: "Only a Nautilus enclave, a sealed machine whose code is checked on Sui, can decrypt the PoC. It runs it against the rules and signs the verdict.",
   },
   {
-    title: "Arc pays, then the project reads it",
-    text: "On a verdict that the PoC breaks the contract, Arc pays the researcher from the locked USDC. Only then does the project get the key to read the PoC.",
+    title: "The contract pays, then the project reads it",
+    text: "If the PoC breaks the contract, the bounty contract on Arc pays the researcher in USDC on its own. Only then does the project get the key to read the PoC.",
   },
 ] as const;
 
@@ -81,7 +81,10 @@ export default async function HomePage() {
           </li>
           <li>
             <h3>The project cannot refuse to pay</h3>
-            <p>The USDC is locked before any PoC arrives, and Arc releases it on the enclave&apos;s verdict.</p>
+            <p>
+              The USDC sits in a contract on Arc before any PoC arrives, and the contract pays on the enclave&apos;s
+              verdict. The project has no say in it.
+            </p>
           </li>
           <li>
             <h3>Anyone can check a verdict</h3>
