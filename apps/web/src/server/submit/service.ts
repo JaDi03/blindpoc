@@ -14,7 +14,7 @@ import {
 import { SubmitError } from "./errors.ts";
 import { SHARED_CLIENT } from "./http.ts";
 import { Mutex } from "./mutex.ts";
-import { PendingTxs } from "./pending.ts";
+import { TxTickets } from "./tickets.ts";
 import { emptyState, type StoredBlobStep, type SubmitState, type SubmitStateStore } from "./state.ts";
 
 const SUI_ADDRESS_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -77,17 +77,21 @@ export interface SubmitLimits {
   readonly dailyTotal: number;
   /** PocBoxes the sponsor creates per UTC day, for one client address. */
   readonly dailyPerClient: number;
-  readonly pendingTtlMs: number;
-  /** Live sponsored transactions of each kind (box or finalize) waiting for their signature. */
-  readonly maxPending: number;
+  /** How long a sponsored transaction's ticket stays valid for its signature. */
+  readonly ticketTtlMs: number;
+  /** Box requests per minute for one client; each one reads and builds on Sui. */
+  readonly boxPerMinutePerClient: number;
+  /** Box requests per minute for everyone. */
+  readonly boxPerMinuteTotal: number;
   readonly walrusTimeoutMs: number;
 }
 
 export const DEFAULT_SUBMIT_LIMITS: SubmitLimits = {
   dailyTotal: 300,
   dailyPerClient: 12,
-  pendingTtlMs: 10 * 60_000,
-  maxPending: 500,
+  ticketTtlMs: 10 * 60_000,
+  boxPerMinutePerClient: 10,
+  boxPerMinuteTotal: 120,
   walrusTimeoutMs: 120_000,
 };
 
@@ -131,7 +135,8 @@ export class SubmitService {
   private readonly store: SubmitStateStore;
   private readonly limits: SubmitLimits;
   private readonly now: () => number;
-  private readonly pending: PendingTxs;
+  private readonly tickets: TxTickets;
+  private boxMinute = { minute: -1, total: 0, perClient: new Map<string, number>() };
   private readonly state: SubmitState;
   // shared with every other Walrus write the sponsor signs: one at a time
   private readonly walrusLock: Mutex;
@@ -148,7 +153,7 @@ export class SubmitService {
     this.limits = limits;
     this.now = now;
     this.walrusLock = walrusLock;
-    this.pending = new PendingTxs(limits.pendingTtlMs, limits.maxPending, now);
+    this.tickets = new TxTickets(limits.ticketTtlMs, now);
     this.state = store.load();
   }
 
@@ -157,12 +162,12 @@ export class SubmitService {
   }
 
   // the daily limit is charged when the box is executed, the step the sponsor pays for
-  async prepareBox(body: Record<string, unknown>): Promise<PreparedTxResponse> {
+  async prepareBox(body: Record<string, unknown>, client: string): Promise<PreparedTxResponse> {
     const sender = parseSuiAddress(body.sender, "sender");
+    this.countBoxRequest(client);
     await this.requireSponsorGas();
     const txBytes = await upstream(() => this.chain.buildCreateBoxTx(sender), "sui_unavailable", "Sui is not reachable; retry");
-    this.issue(txBytes, { kind: "create", sender });
-    return { txBytes: toBase64(txBytes) };
+    return { txBytes: toBase64(txBytes), ticket: this.tickets.issue(txBytes, { kind: "create", sender }) };
   }
 
   /**
@@ -269,29 +274,32 @@ export class SubmitService {
         "sui_unavailable",
         "Sui is not reachable; retry",
       );
-      this.issue(txBytes, { kind: "finalize", sender, jobId: jobIdText });
-      return { txBytes: toBase64(txBytes), blobId: uploaded.blobId };
+      const ticket = this.tickets.issue(txBytes, { kind: "finalize", sender, jobId: jobIdText });
+      return { txBytes: toBase64(txBytes), ticket, blobId: uploaded.blobId };
     });
   }
 
   async execute(body: Record<string, unknown>, client: string): Promise<ExecuteResponse> {
     const txBytes = parseBase64(body.txBytes, "txBytes");
     const senderSignature = parseSignature(body.senderSignature, "senderSignature");
-    const tx = this.pending.peek(txBytes);
+    const ticket = typeof body.ticket === "string" ? body.ticket : "";
+    const tx = this.tickets.check(txBytes, ticket);
     if (tx === null) {
-      throw new SubmitError(400, "unknown_tx", "these bytes were not issued by this server or have expired");
+      throw new SubmitError(400, "unknown_tx", "these bytes were not issued by this server, have expired or were already sent");
     }
 
     if (tx.kind === "create") this.reserveDaily(client);
+    // no await between the check and the claim: a second request with the same ticket stops here
+    this.tickets.claim(txBytes, tx);
     let result: ExecutedTx;
     try {
       result = await this.chain.executeSponsored(txBytes, senderSignature);
     } catch {
-      // refused before execution: the sponsor paid nothing, so the slot comes back
+      // refused before execution: the sponsor paid nothing, so the slot and the ticket come back
       if (tx.kind === "create") this.releaseDaily(client);
+      this.tickets.release(txBytes, tx);
       throw new SubmitError(502, "not_executed", "Sui did not accept the transaction; check the signature and retry");
     }
-    this.pending.consume(txBytes);
     if (!result.success) {
       throw new SubmitError(422, "tx_failed", `the transaction failed on chain: ${result.digest}`);
     }
@@ -365,10 +373,17 @@ export class SubmitService {
     this.persist();
   }
 
-  private issue(txBytes: Uint8Array, tx: Parameters<PendingTxs["issue"]>[1]): void {
-    if (!this.pending.issue(txBytes, tx)) {
-      throw new SubmitError(503, "busy", "too many submissions in progress; try again in a few minutes");
+  // checked before any Sui call, so a flood of box requests costs the sponsor nothing
+  private countBoxRequest(client: string): void {
+    const minute = Math.floor(this.now() / 60_000);
+    if (this.boxMinute.minute !== minute) this.boxMinute = { minute, total: 0, perClient: new Map() };
+    const used = this.boxMinute.perClient.get(client) ?? 0;
+    const overClient = client !== SHARED_CLIENT && used >= this.limits.boxPerMinutePerClient;
+    if (this.boxMinute.total >= this.limits.boxPerMinuteTotal || overClient) {
+      throw new SubmitError(429, "rate_limited", "too many requests; wait a minute and retry");
     }
+    this.boxMinute.total += 1;
+    this.boxMinute.perClient.set(client, used + 1);
   }
 
   private persist(): void {

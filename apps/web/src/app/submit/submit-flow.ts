@@ -288,9 +288,9 @@ export class SubmitSession {
     return this.state.key;
   }
 
-  private async execute(txBytes: string): Promise<ExecuteResponse> {
-    const { signature } = await this.requireKey().signTransaction(fromBase64(txBytes));
-    return api<ExecuteResponse>("/api/submit/execute", { txBytes, senderSignature: signature });
+  private async execute(prepared: PreparedTxResponse): Promise<ExecuteResponse> {
+    const { signature } = await this.requireKey().signTransaction(fromBase64(prepared.txBytes));
+    return api<ExecuteResponse>("/api/submit/execute", { txBytes: prepared.txBytes, ticket: prepared.ticket, senderSignature: signature });
   }
 
   private async verifyEnclave(): Promise<void> {
@@ -326,7 +326,7 @@ export class SubmitSession {
   private async createBox(): Promise<void> {
     if (this.state.boxId !== undefined) return;
     const prepared = await api<PreparedTxResponse>("/api/submit/box", { sender: this.requireKey().toSuiAddress() });
-    const executed = await this.execute(prepared.txBytes);
+    const executed = await this.execute(prepared);
     if (executed.boxId === undefined) throw new SubmitFlowError("Sui did not create the box. Try again.", true);
     this.state.boxId = executed.boxId;
   }
@@ -441,7 +441,7 @@ export class SubmitSession {
     const blob = this.state.blob;
     if (blob === undefined) throw new SubmitFlowError("The stored file is missing.", false);
     try {
-      this.state.suiDigest = (await this.execute(blob.txBytes)).digest;
+      this.state.suiDigest = (await this.execute(blob)).digest;
     } catch (err) {
       // a refused or expired transaction is prepared again on the next try
       delete this.state.blob;

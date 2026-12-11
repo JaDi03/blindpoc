@@ -44,10 +44,14 @@ export interface ExecuteRequest {
   /** Transaction bytes exactly as `/box` or `/blob` returned them, base64. */
   readonly txBytes: string;
   readonly senderSignature: string;
+  /** The ticket `/box` or `/blob` returned with these bytes. */
+  readonly ticket: string;
 }
 
 export interface PreparedTxResponse {
   readonly txBytes: string;
+  /** Proof that this server built these bytes; sent back unchanged to `/execute`. */
+  readonly ticket: string;
 }
 
 export interface PreparedBlobResponse extends PreparedTxResponse {

@@ -28,6 +28,7 @@ const JOB = "7";
 type Uploaded = Extract<StoredBlobStep, { step: "uploaded" }>;
 
 class FakeChain implements SubmitChain {
+  executed = 0;
   readonly enclaveId = `0x${"e7".repeat(32)}`;
   readonly enclaveSuiAddress = ENCLAVE;
   readonly pocBoxPackageId = PACKAGE;
@@ -111,6 +112,7 @@ class FakeChain implements SubmitChain {
 
   executeSponsored(): Promise<ExecutedTx> {
     if (this.executeThrows) return Promise.reject(new Error("invalid signature"));
+    this.executed += 1;
     return Promise.resolve(this.executeResult);
   }
 }
@@ -170,8 +172,8 @@ async function rejectsWith(promise: Promise<unknown>, status: number, code: stri
 }
 
 async function createBox(service: SubmitService, sender: string, client: string) {
-  const { txBytes } = await service.prepareBox({ sender });
-  return service.execute({ txBytes, senderSignature: "AAAA" }, client);
+  const { txBytes, ticket } = await service.prepareBox({ sender }, client);
+  return service.execute({ txBytes, ticket, senderSignature: "AAAA" }, client);
 }
 
 function randomSender(): string {
@@ -190,8 +192,8 @@ void describe("sponsored submit service", () => {
   });
 
   void it("does not count a box that was prepared but never executed", async () => {
-    const { key, service } = setup({ dailyPerClient: 1, dailyTotal: 1 });
-    for (let i = 0; i < 20; i += 1) await service.prepareBox({ sender: randomSender() });
+    const { key, service } = setup({ dailyPerClient: 1, dailyTotal: 1, boxPerMinutePerClient: 50 });
+    for (let i = 0; i < 20; i += 1) await service.prepareBox({ sender: randomSender() }, "c");
     const done = await createBox(service, key.toSuiAddress(), "c");
     assert.equal(done.boxId, BOX);
   });
@@ -206,11 +208,11 @@ void describe("sponsored submit service", () => {
 
   void it("gives the daily slot back when Sui refuses a box before executing it", async () => {
     const { key, chain, service } = setup({ dailyTotal: 1 });
-    const { txBytes } = await service.prepareBox({ sender: key.toSuiAddress() });
+    const { txBytes, ticket } = await service.prepareBox({ sender: key.toSuiAddress() }, "c");
     chain.executeThrows = true;
-    await rejectsWith(service.execute({ txBytes, senderSignature: "AAAA" }, "c"), 502, "not_executed");
+    await rejectsWith(service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"), 502, "not_executed");
     chain.executeThrows = false;
-    const done = await service.execute({ txBytes, senderSignature: "AAAA" }, "c");
+    const done = await service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c");
     assert.equal(done.boxId, BOX);
   });
 
@@ -222,27 +224,77 @@ void describe("sponsored submit service", () => {
     assert.ok(prepared.txBytes.length > 0);
   });
 
-  void it("keeps one pending finalize per job: a repeated /blob replaces the previous bytes", async () => {
-    const { key, chain, service } = setup({ maxPending: 2 });
+  void it("runs one finalize per job: once one runs, other tickets for the job are refused", async () => {
+    const { key, chain, service } = setup();
     const body = await blobBody(key, sealCiphertext());
     const first = await service.prepareBlob(body);
-    let last = first;
-    for (let i = 0; i < 10; i += 1) last = await service.prepareBlob(body);
+    const last = await service.prepareBlob(body);
     chain.executeResult = { digest: "F1", success: true, createdBoxId: null };
-    await rejectsWith(service.execute({ txBytes: first.txBytes, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
-    await service.execute({ txBytes: last.txBytes, senderSignature: "AAAA" }, "c");
+    await service.execute({ txBytes: last.txBytes, ticket: last.ticket, senderSignature: "AAAA" }, "c");
+    await rejectsWith(service.execute({ txBytes: first.txBytes, ticket: first.ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
   });
 
-  void it("keeps one pending box per sender and never lets boxes crowd out finalizing", async () => {
-    const { key, service } = setup({ maxPending: 2 });
+  void it("creates one box per sender: once one runs, the sender's other ticket is refused", async () => {
+    const { service } = setup();
     const sender = randomSender();
-    const first = await service.prepareBox({ sender });
-    await service.prepareBox({ sender });
-    await rejectsWith(service.execute({ txBytes: first.txBytes, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
-    await service.prepareBox({ sender: randomSender() });
-    await rejectsWith(service.prepareBox({ sender: randomSender() }), 503, "busy");
+    const first = await service.prepareBox({ sender }, "c");
+    const second = await service.prepareBox({ sender }, "c");
+    await service.execute({ txBytes: second.txBytes, ticket: second.ticket, senderSignature: "AAAA" }, "c");
+    await rejectsWith(service.execute({ txBytes: first.txBytes, ticket: first.ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+  });
+
+  void it("keeps no memory per prepared box: thousands of requests from many clients fill nothing", async () => {
+    const { key, service } = setup({ boxPerMinuteTotal: 100_000 });
+    for (let i = 0; i < 2000; i += 1) await service.prepareBox({ sender: randomSender() }, `10.0.${String(i >> 8)}.${String(i & 255)}`);
     const prepared = await service.prepareBlob(await blobBody(key, sealCiphertext()));
-    assert.ok(prepared.txBytes.length > 0);
+    assert.ok(prepared.ticket.length > 0);
+    const done = await createBox(service, randomSender(), "c");
+    assert.equal(done.boxId, BOX);
+  });
+
+  void it("caps box requests per client per minute before touching Sui, and lets others through", async () => {
+    let now = Date.parse("2026-12-08T12:00:00Z");
+    const { chain, service } = setup({ boxPerMinutePerClient: 10, boxPerMinuteTotal: 120 }, () => now);
+    for (let i = 0; i < 10; i += 1) await service.prepareBox({ sender: randomSender() }, "192.0.2.1");
+    const built = chain.built;
+    await rejectsWith(service.prepareBox({ sender: randomSender() }, "192.0.2.1"), 429, "rate_limited");
+    assert.equal(chain.built, built);
+    await service.prepareBox({ sender: randomSender() }, "192.0.2.2");
+    now += 60_000;
+    await service.prepareBox({ sender: randomSender() }, "192.0.2.1");
+  });
+
+  void it("caps box requests for everyone per minute; with no client header only that cap applies", async () => {
+    const { service } = setup({ boxPerMinutePerClient: 1, boxPerMinuteTotal: 3 });
+    await service.prepareBox({ sender: randomSender() }, "shared");
+    await service.prepareBox({ sender: randomSender() }, "shared");
+    await service.prepareBox({ sender: randomSender() }, "shared");
+    await rejectsWith(service.prepareBox({ sender: randomSender() }, "192.0.2.9"), 429, "rate_limited");
+  });
+
+  void it("refuses a forged ticket, a ticket for other bytes and a ticket from before a restart", async () => {
+    const { key, chain, store, service } = setup();
+    const a = await service.prepareBox({ sender: key.toSuiAddress() }, "c");
+    const b = await service.prepareBox({ sender: randomSender() }, "c");
+    const [payload, mac] = a.ticket.split(".");
+    const forged = `${payload ?? ""}x.${mac ?? ""}`;
+    await rejectsWith(service.execute({ txBytes: a.txBytes, ticket: forged, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    await rejectsWith(service.execute({ txBytes: a.txBytes, ticket: b.ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    await rejectsWith(service.execute({ txBytes: a.txBytes, ticket: "", senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    await rejectsWith(service.execute({ txBytes: a.txBytes, ticket: "a".repeat(5000), senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    const restarted = new SubmitService(chain, store, DEFAULT_SUBMIT_LIMITS);
+    await rejectsWith(restarted.execute({ txBytes: a.txBytes, ticket: a.ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+  });
+
+  void it("sends one ticket to Sui once even when two requests race", async () => {
+    const { key, chain, service } = setup();
+    const { txBytes, ticket } = await service.prepareBox({ sender: key.toSuiAddress() }, "c");
+    const results = await Promise.allSettled([
+      service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"),
+      service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"),
+    ]);
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+    assert.equal(chain.executed, 1);
   });
 
   void it("refuses /execute bytes it did not issue, and issued bytes twice", async () => {
@@ -252,29 +304,29 @@ void describe("sponsored submit service", () => {
       400,
       "unknown_tx",
     );
-    const { txBytes } = await service.prepareBox({ sender: key.toSuiAddress() });
-    const done = await service.execute({ txBytes, senderSignature: "AAAA" }, "c");
+    const { txBytes, ticket } = await service.prepareBox({ sender: key.toSuiAddress() }, "c");
+    const done = await service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c");
     assert.equal(done.boxId, BOX);
-    await rejectsWith(service.execute({ txBytes, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    await rejectsWith(service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
   });
 
   void it("forgets issued bytes after their time to live", async () => {
     let now = Date.parse("2026-12-08T12:00:00Z");
-    const { key, service } = setup({ pendingTtlMs: 1000 }, () => now);
-    const { txBytes } = await service.prepareBox({ sender: key.toSuiAddress() });
+    const { key, service } = setup({ ticketTtlMs: 1000 }, () => now);
+    const { txBytes, ticket } = await service.prepareBox({ sender: key.toSuiAddress() }, "c");
     now += 1001;
-    await rejectsWith(service.execute({ txBytes, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    await rejectsWith(service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
   });
 
   void it("keeps the bytes when Sui refuses them before execution, and drops them after a failed execution", async () => {
     const { key, chain, service } = setup();
-    const { txBytes } = await service.prepareBox({ sender: key.toSuiAddress() });
+    const { txBytes, ticket } = await service.prepareBox({ sender: key.toSuiAddress() }, "c");
     chain.executeThrows = true;
-    await rejectsWith(service.execute({ txBytes, senderSignature: "AAAA" }, "c"), 502, "not_executed");
+    await rejectsWith(service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"), 502, "not_executed");
     chain.executeThrows = false;
     chain.executeResult = { digest: "DX", success: false, createdBoxId: null };
-    await rejectsWith(service.execute({ txBytes, senderSignature: "AAAA" }, "c"), 422, "tx_failed");
-    await rejectsWith(service.execute({ txBytes, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
+    await rejectsWith(service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"), 422, "tx_failed");
+    await rejectsWith(service.execute({ txBytes, ticket, senderSignature: "AAAA" }, "c"), 400, "unknown_tx");
   });
 
   void it("refuses a blob for a job that is not submitted on Arc, before paying", async () => {
@@ -296,7 +348,7 @@ void describe("sponsored submit service", () => {
     assert.equal(chain.storeCalls[1]?.resume?.step, "registered");
 
     chain.executeResult = { digest: "F1", success: true, createdBoxId: null };
-    await service.execute({ txBytes: prepared.txBytes, senderSignature: "AAAA" }, "c");
+    await service.execute({ txBytes: prepared.txBytes, ticket: prepared.ticket, senderSignature: "AAAA" }, "c");
     await rejectsWith(service.prepareBlob(await blobBody(key, ciphertext)), 409, "already_finalized");
     assert.equal(chain.registrations, 1);
   });
@@ -360,7 +412,7 @@ void describe("sponsored submit service", () => {
     await rejectsWith(service.prepareBlob(await blobBody(key, sealCiphertext())), 503, "arc_unavailable");
     chain.arcDown = false;
     chain.hasGas = false;
-    await rejectsWith(service.prepareBox({ sender: key.toSuiAddress() }), 503, "sponsor_empty");
+    await rejectsWith(service.prepareBox({ sender: key.toSuiAddress() }, "c"), 503, "sponsor_empty");
     await rejectsWith(service.prepareBlob(await blobBody(key, sealCiphertext())), 503, "sponsor_empty");
     assert.equal(chain.built, 0);
     assert.equal(chain.storeCalls.length, 0);
