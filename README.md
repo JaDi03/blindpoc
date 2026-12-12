@@ -207,12 +207,50 @@ trust neither, run the web yourself from this repository.
 ## Project structure
 
 ```
-contracts/               BountyPool, AgenticEscrow, BlindEvaluator, VulnerableVault (demo target)
-packages/core/           EVM runner, bounty rule format, Arc, Sui, Walrus and Seal clients
-packages/evaluator-host/ service next to the enclave: watches Arc, feeds the enclave, votes, hands over
-enclave/                 Nautilus enclave (Rust) and the Sui Move packages in move/
-apps/web/                Next.js site: projects, researchers, /verify
-docs/                    the diagram and the operations runbook
+blindpoc/
+├── contracts/                 Solidity on Arc (Foundry)
+│   └── src/
+│       ├── BountyPool.sol         the bounty: payout, bonds and fees; anyone opens a job
+│       ├── AgenticEscrow.sol      ERC-8183 job escrow: pays the researcher on a passing verdict
+│       ├── BlindEvaluator.sol     ERC-8183 evaluator: settles only on the enclave's signed verdict
+│       └── VulnerableVault.sol    demo target, broken on purpose
+├── packages/
+│   ├── core/                  shared by the browser, the host and the web
+│   │   └── src/
+│   │       ├── runner/            the EVM run of a PoC and the bounty rule format
+│   │       ├── arc/               Arc contract ABIs and client
+│   │       ├── sui/               enclave attestation check and the PoC's Seal identity
+│   │       ├── clients/           owner and researcher actions on Arc
+│   │       ├── verdict.ts         the verdict and its public step trace, without the PoC
+│   │       └── verdict-artifact.ts  the public verdict record stored on Walrus
+│   └── evaluator-host/        the service next to the enclave on EC2
+│       └── src/
+│           ├── service.ts         watches Arc for jobs, feeds the enclave, sends its votes
+│           ├── handover.ts        gives the project access to a paid PoC on Sui
+│           ├── verdict-publisher.ts  stores the public verdict record on Walrus through Morse
+│           ├── seed.ts            keeps the enclave's sealed key seed across restarts
+│           └── spend-guard.ts     daily cap on what the host wallet spends
+├── enclave/                   the Nautilus enclave (AWS Nitro)
+│   ├── src/nautilus-server/src/apps/blindpoc-evaluator/
+│   │                          decrypts with Seal, runs the PoC, signs the verdict (Rust)
+│   ├── move/                  Sui Move packages
+│   │   ├── blindpoc-poc/          poc_box (each PoC's Seal rule) and enclave_seed
+│   │   ├── blindpoc-spike/        binds the attested enclave to its Arc signing address
+│   │   └── enclave/               enclave registry from the Nautilus template
+│   └── parity/                fixtures that keep the enclave and packages/core in step
+├── apps/web/                  the site (Next.js)
+│   ├── src/app/
+│   │   ├── page.tsx               home page
+│   │   ├── pools/                 open bounties, one bounty, create a bounty
+│   │   ├── projects/              the project's panel: its bounties and their submissions
+│   │   ├── researchers/           the researcher's start page
+│   │   ├── submit/                build, try and send a PoC, encrypted in the browser
+│   │   ├── me/                    the researcher's submissions
+│   │   └── verify/                public check of a verdict, no wallet
+│   ├── src/server/            Arc index, bounty rules and PoC storage on Walrus
+│   └── deploy/Caddyfile       HTTPS in front of the web
+├── docs/                      the diagram and the operations runbook
+└── docker-compose.yml         the web and Caddy
 ```
 
 ## License
