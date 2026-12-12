@@ -26,7 +26,7 @@ Work in progress for the Arc + Walrus Challenge.
 ## Check
 
 ```bash
-git clone --recurse-submodules <repo-url>
+git clone --recurse-submodules https://github.com/JaDi03/blindpoc.git
 cd blindpoc
 pnpm install
 pnpm lint
@@ -40,7 +40,7 @@ The web runs in Docker behind Caddy, which gets an HTTPS certificate for your do
 server with Docker and ports 80 and 443 open, and your domain's A record pointing at it:
 
 ```bash
-git clone --recurse-submodules <repo-url>
+git clone --recurse-submodules https://github.com/JaDi03/blindpoc.git
 cd blindpoc
 cp .env.example .env
 # fill section 2 (public network config), WEB_SUI_SPONSOR_SECRET_KEY,

@@ -70,7 +70,7 @@ measured into the PCRs, so commit them before building.
 Clone the repository at the commit you want to measure, then build:
 
 ```bash
-git clone <repository-url> blindpoc && git -C blindpoc checkout <commit>
+git clone https://github.com/JaDi03/blindpoc.git blindpoc && git -C blindpoc checkout <commit>
 cd blindpoc/enclave
 sg docker -c "make ENCLAVE_APP=blindpoc-evaluator"   # about 10 minutes; writes out/nitro.pcrs
 cat out/nitro.pcrs
