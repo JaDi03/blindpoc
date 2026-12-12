@@ -67,10 +67,10 @@ measured into the PCRs, so commit them before building.
 
 ## 2. Build and start the enclave (on the instance)
 
-Clone the repository at the commit you want to measure, then build:
+Clone the repository (`main`), then build:
 
 ```bash
-git clone https://github.com/JaDi03/blindpoc.git blindpoc && git -C blindpoc checkout <commit>
+git clone https://github.com/JaDi03/blindpoc.git blindpoc     # main, the only branch deployed
 cd blindpoc/enclave
 sg docker -c "make ENCLAVE_APP=blindpoc-evaluator"   # about 10 minutes; writes out/nitro.pcrs
 cat out/nitro.pcrs
