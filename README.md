@@ -5,8 +5,6 @@
   </picture>
 </p>
 
-# BlindPoC
-
 [![CI](https://github.com/JaDi03/blindpoc/actions/workflows/ci.yml/badge.svg)](https://github.com/JaDi03/blindpoc/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#license)
 [![Live on Arc Testnet](https://img.shields.io/badge/live-blindpoc.wipdev.xyz-F25C05)](https://blindpoc.wipdev.xyz)
