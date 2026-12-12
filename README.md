@@ -109,11 +109,14 @@ the Arc contracts are the same ones deployed today.
 
 ### Arc Testnet (chain id 5042002), Solidity
 
+The three deployed contracts are verified with an exact match on Sourcify and on the Arc
+explorer: the bytecode on chain compiles from the code in this repository.
+
 | Contract | Role | Address |
 | --- | --- | --- |
-| `BountyPool` | The bounty: holds payout, bonds and fees. Any researcher opens a job without the owner's permission; what is left goes back to the owner | [`0x65a94ed2acf73a5f00065f52be28e7c6a7eb16ff`](https://explorer.testnet.arc.io/address/0x65a94ed2acf73a5f00065f52be28e7c6a7eb16ff) |
-| `AgenticEscrow` | ERC-8183 job escrow with no owner, fees or upgrades; pays the researcher on a passing verdict | [`0x1dcc28e52088280a121a5e4101b6b8a16696caa2`](https://explorer.testnet.arc.io/address/0x1dcc28e52088280a121a5e4101b6b8a16696caa2) |
-| `BlindEvaluator` | ERC-8183 evaluator; settles a job only on an EIP-712 verdict signed by the enclave's key | [`0x0a5045e0159d0774aed3ec9ac44789d91c5fafbe`](https://explorer.testnet.arc.io/address/0x0a5045e0159d0774aed3ec9ac44789d91c5fafbe) |
+| `BountyPool` | The bounty: holds payout, bonds and fees. Any researcher opens a job without the owner's permission; what is left goes back to the owner | [`0x65a94ed2acf73a5f00065f52be28e7c6a7eb16ff`](https://explorer.testnet.arc.io/address/0x65a94ed2acf73a5f00065f52be28e7c6a7eb16ff?tab=contract) ([Sourcify](https://repo.sourcify.dev/5042002/0x65a94ed2acf73a5f00065f52be28e7c6a7eb16ff)) |
+| `AgenticEscrow` | ERC-8183 job escrow with no owner, fees or upgrades; pays the researcher on a passing verdict | [`0x1dcc28e52088280a121a5e4101b6b8a16696caa2`](https://explorer.testnet.arc.io/address/0x1dcc28e52088280a121a5e4101b6b8a16696caa2?tab=contract) ([Sourcify](https://repo.sourcify.dev/5042002/0x1dcc28e52088280a121a5e4101b6b8a16696caa2)) |
+| `BlindEvaluator` | ERC-8183 evaluator; settles a job only on an EIP-712 verdict signed by the enclave's key | [`0x0a5045e0159d0774aed3ec9ac44789d91c5fafbe`](https://explorer.testnet.arc.io/address/0x0a5045e0159d0774aed3ec9ac44789d91c5fafbe?tab=contract) ([Sourcify](https://repo.sourcify.dev/5042002/0x0a5045e0159d0774aed3ec9ac44789d91c5fafbe)) |
 | `VulnerableVault` | Demo target, broken on purpose. Bounty targets are not deployed on Arc: the evaluator deploys them from their compiled code inside its own EVM | [`contracts/src/VulnerableVault.sol`](contracts/src/VulnerableVault.sol) |
 
 ### Sui Testnet, Move (immutable: no upgrades)
@@ -150,11 +153,35 @@ Nautilus template. BlindPoC does not use them.
 
 Counted on 2026-12-12, all passing:
 
-- Contracts: 95 Foundry tests, including fuzz and invariant tests.
+- Arc contracts: 95 Foundry tests, including fuzz tests (1,000 runs) and invariant tests
+  (500 runs of 100 calls).
+- Sui Move packages: 30 tests (`blindpoc_poc` 24, `blindpoc_spike` 3, `enclave` 3).
 - `packages/core`: 63 tests. `packages/evaluator-host`: 73 tests. `apps/web`: 175 tests.
 - Enclave (Rust): 35 tests, plus parity fixtures shared with `packages/core`
   ([`enclave/parity`](enclave/parity)), so the browser and the enclave judge a PoC the same way.
 - End to end with real wallets on Arc Testnet: jobs 8, 9 and 10 above.
+
+Deeper checks on the contract code that is deployed today, in internal audits (no external audit
+yet):
+
+- **Mutation testing on Arc** (`forge test --mutate`, Foundry 1.9.0): every small change to the
+  code (a flipped condition, a removed check) must make a test fail.
+
+  | Contract | Mutants caught | Score |
+  | --- | --- | --- |
+  | `BlindEvaluator` | 288 of 341 | 84.5% |
+  | `BountyPool` | 451 of 527 | 85.6% |
+  | `AgenticEscrow` | 164 of 201 | 81.6% |
+
+  Most survivors are equivalent mutants (for example `== 0` turned into `<= 0` on an unsigned
+  number); none of them revealed a bug.
+- **Formal verification on Arc** with Halmos: 8 of 8 properties hold, including the exact fee
+  split and that a signer rotation never allows two votes for the same slot.
+- **Static analysis on Arc** with Slither: every result reviewed.
+- **Mutation testing on Sui**, by hand, since no Move mutation tool was available: each check in
+  `poc_box` and `enclave_seed` was removed or inverted. Every check on who may decrypt is caught
+  by a test. The checks that read the enclave's attestation have no test, because they need a
+  real AWS attestation document.
 
 ## Run it
 
