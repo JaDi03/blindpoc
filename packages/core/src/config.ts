@@ -14,7 +14,7 @@ export const SUI_TESTNET_DEFAULTS = {
   walrusAggregatorUrl: "https://aggregator.walrus-testnet.walrus.space",
   walrusUploadRelayUrl: "https://upload-relay.testnet.walrus.space",
   uploadRelayMaxTipMist: 10_000_000,
-  pocBoxPackageId: "0x389b1b4cc91573968bfe1df107437a95758d085651f28601feaee501e26fee21" as Hex,
+  pocBoxPackageId: "0x6e748422541a18eabfdfeaddf782933fe4859da00be0bdb8f3b1adb1bba007e2" as Hex,
   enclaveModuleName: "enclave",
   appModuleName: "blindpoc_spike",
   appTypeName: "BLINDPOC_SPIKE",
