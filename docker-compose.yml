@@ -1,0 +1,80 @@
+# The BlindPoC web behind Caddy (HTTPS). Values come from .env (copy .env.example); the web gets
+# only the variables listed here, never the evaluator host's keys from the same file.
+x-chain-values: &chain-values
+  ARC_CHAIN_ID: ${ARC_CHAIN_ID:-}
+  USDC_ADDRESS: ${USDC_ADDRESS:-}
+  MULTICALL3_FROM_ADDRESS: ${MULTICALL3_FROM_ADDRESS:-}
+  ESCROW_ADDRESS: ${ESCROW_ADDRESS:-}
+  BLIND_EVALUATOR_ADDRESS: ${BLIND_EVALUATOR_ADDRESS:-}
+  BOUNTY_POOL_ADDRESS: ${BOUNTY_POOL_ADDRESS:-}
+  SUI_NETWORK: ${SUI_NETWORK:-}
+  SUI_POC_BOX_PACKAGE_ID: ${SUI_POC_BOX_PACKAGE_ID:-}
+  SEAL_KEY_SERVER_IDS: ${SEAL_KEY_SERVER_IDS:-}
+  SEAL_THRESHOLD: ${SEAL_THRESHOLD:-}
+  SUI_ENCLAVE_PACKAGE_ID: ${SUI_ENCLAVE_PACKAGE_ID:-}
+  SUI_APP_PACKAGE_ID: ${SUI_APP_PACKAGE_ID:-}
+  SUI_ENCLAVE_MODULE: ${SUI_ENCLAVE_MODULE:-}
+  SUI_APP_MODULE: ${SUI_APP_MODULE:-}
+  SUI_APP_TYPE: ${SUI_APP_TYPE:-}
+  SUI_ENCLAVE_CONFIG_ID: ${SUI_ENCLAVE_CONFIG_ID:-}
+  ENCLAVE_PCR0: ${ENCLAVE_PCR0:-}
+  ENCLAVE_PCR1: ${ENCLAVE_PCR1:-}
+  ENCLAVE_PCR2: ${ENCLAVE_PCR2:-}
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args: *chain-values
+    restart: unless-stopped
+    environment:
+      <<: *chain-values
+      ARC_RPC_URL: ${ARC_RPC_URL:-}
+      ARC_START_BLOCK: ${ARC_START_BLOCK:-}
+      ARC_MAX_LOG_BLOCK_RANGE: ${ARC_MAX_LOG_BLOCK_RANGE:-}
+      ARC_MIN_MAX_FEE_PER_GAS_WEI: ${ARC_MIN_MAX_FEE_PER_GAS_WEI:-}
+      SUI_GRPC_URL: ${SUI_GRPC_URL:-}
+      SUI_ENCLAVE_ID: ${SUI_ENCLAVE_ID:-}
+      WALRUS_AGGREGATOR_URL: ${WALRUS_AGGREGATOR_URL:-}
+      WALRUS_UPLOAD_RELAY_URL: ${WALRUS_UPLOAD_RELAY_URL:-}
+      MORSE_PACKAGE_ID: ${MORSE_PACKAGE_ID:-}
+      MORSE_ORIGINAL_PACKAGE_ID: ${MORSE_ORIGINAL_PACKAGE_ID:-}
+      MORSE_EVENT_ORIGIN_PACKAGE_ID: ${MORSE_EVENT_ORIGIN_PACKAGE_ID:-}
+      WEB_SUI_SPONSOR_SECRET_KEY: ${WEB_SUI_SPONSOR_SECRET_KEY:-}
+      VERDICT_PUBLISHER_SUI_ADDRESS: ${VERDICT_PUBLISHER_SUI_ADDRESS:-}
+      VERIFY_EXAMPLE_JOBS: ${VERIFY_EXAMPLE_JOBS:-}
+      SUBMIT_BLOB_EPOCHS: ${SUBMIT_BLOB_EPOCHS:-}
+      SUBMIT_DAILY_PER_CLIENT: ${SUBMIT_DAILY_PER_CLIENT:-}
+      SUBMIT_DAILY_TOTAL: ${SUBMIT_DAILY_TOTAL:-}
+      POOL_SPEC_DAILY_PER_CLIENT: ${POOL_SPEC_DAILY_PER_CLIENT:-}
+      POOL_SPEC_DAILY_TOTAL: ${POOL_SPEC_DAILY_TOTAL:-}
+      # Caddy sets this header from the connection, so per-client limits see the real address
+      SUBMIT_CLIENT_IP_HEADER: x-real-ip
+      ARC_INDEX_STATE_PATH: /app/apps/web/.data/arc-index.json
+      SUBMIT_STATE_PATH: /app/apps/web/.data/submit-state.json
+      POOL_SPEC_STATE_PATH: /app/apps/web/.data/pool-spec-state.json
+    volumes:
+      - web-data:/app/apps/web/.data
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    expose: ["3000"]
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on: [web]
+    environment:
+      BLINDPOC_WEB_DOMAIN: ${BLINDPOC_WEB_DOMAIN:?set BLINDPOC_WEB_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./apps/web/deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  web-data:
+  caddy-data:
+  caddy-config:

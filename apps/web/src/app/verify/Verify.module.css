@@ -1,0 +1,178 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form label {
+  font-weight: 600;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.row input {
+  inline-size: 8rem;
+  min-block-size: 2.75rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+.row button {
+  font-weight: 600;
+  min-block-size: 2.75rem;
+  padding: var(--space-2) var(--space-4);
+  border: var(--border-strong);
+  border-color: var(--color-accent-solid);
+  background-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+}
+
+.row button:hover {
+  background-color: var(--color-accent-hover);
+}
+
+.error {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.pass,
+.fail {
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+.pass {
+  color: var(--color-pass-fg);
+}
+
+.fail {
+  color: var(--color-fail-fg);
+}
+
+.checks {
+  padding-inline-start: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.checks li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.trace {
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  inline-size: 100%;
+  max-inline-size: 32rem;
+}
+
+.trace caption {
+  text-align: start;
+  font-weight: 600;
+  padding-block-end: var(--space-2);
+}
+
+.trace th,
+.trace td {
+  text-align: start;
+  padding: var(--space-1) var(--space-2);
+  border-block-end: var(--border-subtle);
+}
+
+.trace .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.json {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  overflow-x: auto;
+  padding: var(--space-3);
+  background-color: var(--color-bg-surface);
+  margin-block-start: var(--space-2);
+}
+
+.browserCheck {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.browserChecks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.checkPass {
+  color: var(--color-pass-fg);
+}
+
+.checkFail {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.checkSkipped {
+  color: var(--color-text-secondary);
+}
+
+.recordText {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  inline-size: 100%;
+  min-block-size: 10rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+.examples {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.examples h2 {
+  font-size: 1rem;
+}
+
+.exampleList {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.exampleList a[aria-current="page"] {
+  font-weight: 700;
+}
+
+.passText {
+  color: var(--color-pass-fg);
+  font-weight: 600;
+}
+
+.failText {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}

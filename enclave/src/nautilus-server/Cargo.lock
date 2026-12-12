@@ -2573,6 +2573,7 @@ dependencies = [
  "aws-nitro-enclaves-nsm-api",
  "axum",
  "bcs",
+ "crypto",
  "fastcrypto",
  "lazy_static",
  "rand 0.8.7",

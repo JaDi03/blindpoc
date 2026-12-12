@@ -179,6 +179,9 @@ export class EvaluatorHostService {
       const latestBlock = await this.arcRead.getBlockNumber();
       const lastScanned = BigInt(state.lastScannedBlock);
       const fromBlock = lastScanned === 0n ? this.config.host.arcStartBlock : lastScanned + 1n;
+      // one log range per cycle: after downtime the backlog is read in steps the RPC accepts
+      const rangeEnd = fromBlock + this.config.arc.maxLogBlockRange - 1n;
+      const toBlock = rangeEnd < latestBlock ? rangeEnd : latestBlock;
 
       const candidateJobIds = new Set<bigint>();
       for (const activeId of state.activeJobIds) {
@@ -190,10 +193,10 @@ export class EvaluatorHostService {
         candidateJobIds.add(BigInt(pendingJobId));
       }
 
-      if (fromBlock <= latestBlock) {
-        const poolEvents = await this.arcRead.getPoolCreatedLogs(fromBlock, latestBlock);
+      if (fromBlock <= toBlock) {
+        const poolEvents = await this.arcRead.getPoolCreatedLogs(fromBlock, toBlock);
         this.recordPoolEvents(poolEvents);
-        const entryEvents = await this.arcRead.getEntryOpenedLogs(fromBlock, latestBlock);
+        const entryEvents = await this.arcRead.getEntryOpenedLogs(fromBlock, toBlock);
         for (const ev of entryEvents) {
           const key = ev.jobId.toString();
           if (!(key in state.completedJobs)) {
@@ -203,7 +206,7 @@ export class EvaluatorHostService {
             }
           }
         }
-        await this.recordSubmittedBoxes(state, fromBlock, latestBlock);
+        await this.recordSubmittedBoxes(state, fromBlock, toBlock);
       }
 
       // Process in ascending jobId order so earliest job claims a fileId first (A-01).
@@ -224,8 +227,8 @@ export class EvaluatorHostService {
       await this.processHandovers(state);
       await this.publishVerdicts(state);
 
-      if (latestBlock >= lastScanned) {
-        state.lastScannedBlock = latestBlock.toString();
+      if (toBlock >= lastScanned) {
+        state.lastScannedBlock = toBlock.toString();
         await this.persistState(state);
       }
     } finally {

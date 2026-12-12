@@ -1,0 +1,99 @@
+.header {
+  border-block-end: var(--border-strong);
+  background-color: var(--color-bg-page);
+}
+
+.inner {
+  max-width: 64rem;
+  margin-inline: auto;
+  padding-inline: var(--space-4);
+  padding-block: var(--space-3);
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas: "brand nav tools";
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+}
+
+.brand {
+  grid-area: brand;
+  display: inline-flex;
+  align-items: center;
+}
+
+.logo {
+  display: block;
+  block-size: 2.5rem;
+  inline-size: auto;
+}
+
+/* the logo of the theme in use: a saved choice first, then the system setting */
+.logoDark {
+  display: none;
+}
+
+:global(:root[data-theme="dark"]) .logoLight {
+  display: none;
+}
+
+:global(:root[data-theme="dark"]) .logoDark {
+  display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(:root:not([data-theme="light"])) .logoLight {
+    display: none;
+  }
+
+  :global(:root:not([data-theme="light"])) .logoDark {
+    display: block;
+  }
+}
+
+.nav {
+  grid-area: nav;
+  justify-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.tools {
+  grid-area: tools;
+  display: flex;
+}
+
+@media (max-width: 40rem) {
+  .inner {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "brand tools"
+      "nav nav";
+  }
+
+  .logo {
+    block-size: 2rem;
+  }
+
+  .nav {
+    justify-self: start;
+  }
+}
+
+.navLink {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  text-decoration: none;
+  padding-block: var(--space-1);
+  border-block-end: 2px solid transparent;
+}
+
+.navLink:hover {
+  color: var(--color-accent-solid);
+}
+
+.navLinkActive {
+  color: var(--color-accent-solid);
+  border-block-end-color: var(--color-accent-solid);
+}

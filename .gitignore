@@ -2,6 +2,8 @@ node_modules/
 dist/
 coverage/
 .next/
+next-env.d.ts
+*.tsbuildinfo
 contracts/out/
 contracts/cache/
 contracts/broadcast/
@@ -14,3 +16,9 @@ Thumbs.db
 
 # e2e testnet run progress (job ids, digests)
 e2e-testnet-state.json
+# evaluator host runtime files on the instance
+enclave-seed.json
+enclave-seed.json.tmp
+evaluator-host-state.json
+enclave/secrets.json
+.data/

@@ -1,0 +1,279 @@
+:root {
+  /* Primitives */
+  --neutral-0: #ffffff;
+  --neutral-50: #f4f4f2;
+  --neutral-200: #d4d4d0;
+  --neutral-600: #525252;
+  --neutral-950: #141210;
+  --accent-700: #b84300;
+  --accent-800: #8a3200;
+  --pass-700: #126336;
+  --pass-50: #ebf7f0;
+  --fail-700: #b41919;
+  --fail-50: #fdecec;
+
+  /* Dark theme primitives */
+  --ink-950: #141210;
+  --ink-850: #24211e;
+  --ink-800: #2a2622;
+  --ink-700: #4a453f;
+  --ink-300: #a8a29a;
+  --ink-50: #f7f5f0;
+  --brand-500: #f25c05;
+  --brand-400: #ff8a3d;
+  --pass-dark-fg: #5cc98a;
+  --pass-dark-bg: #12261a;
+  --fail-dark-fg: #ff7b7b;
+  --fail-dark-bg: #2a1414;
+
+  color-scheme: light dark;
+
+  /* Semantic color tokens */
+  --color-bg-page: var(--neutral-0);
+  --color-bg-surface: var(--neutral-50);
+  --color-border-strong: var(--neutral-950);
+  --color-border-subtle: var(--neutral-200);
+  --color-text-primary: var(--neutral-950);
+  --color-text-secondary: var(--neutral-600);
+  --color-accent-solid: var(--accent-700);
+  --color-accent-hover: var(--accent-800);
+  --color-accent-fg: var(--neutral-0);
+  --color-pass-fg: var(--pass-700);
+  --color-pass-bg: var(--pass-50);
+  --color-fail-fg: var(--fail-700);
+  --color-fail-bg: var(--fail-50);
+  --color-focus: var(--accent-700);
+
+  /* Typography */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  /* Borders */
+  --border-strong: 2px solid var(--color-border-strong);
+  --border-subtle: 1px solid var(--color-border-subtle);
+}
+
+/* a saved choice sets data-theme; without one the system setting decides */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg-page: var(--ink-850);
+  --color-bg-surface: var(--ink-800);
+  --color-border-strong: var(--ink-50);
+  --color-border-subtle: var(--ink-700);
+  --color-text-primary: var(--ink-50);
+  --color-text-secondary: var(--ink-300);
+  --color-accent-solid: var(--brand-500);
+  --color-accent-hover: var(--brand-400);
+  --color-accent-fg: var(--ink-950);
+  --color-pass-fg: var(--pass-dark-fg);
+  --color-pass-bg: var(--pass-dark-bg);
+  --color-fail-fg: var(--fail-dark-fg);
+  --color-fail-bg: var(--fail-dark-bg);
+  --color-focus: var(--brand-500);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-bg-page: var(--ink-850);
+    --color-bg-surface: var(--ink-800);
+    --color-border-strong: var(--ink-50);
+    --color-border-subtle: var(--ink-700);
+    --color-text-primary: var(--ink-50);
+    --color-text-secondary: var(--ink-300);
+    --color-accent-solid: var(--brand-500);
+    --color-accent-hover: var(--brand-400);
+    --color-accent-fg: var(--ink-950);
+    --color-pass-fg: var(--pass-dark-fg);
+    --color-pass-bg: var(--pass-dark-bg);
+    --color-fail-fg: var(--fail-dark-fg);
+    --color-fail-bg: var(--fail-dark-bg);
+    --color-focus: var(--brand-500);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border-radius: 0;
+}
+
+html {
+  font-size: 16px;
+  scroll-padding-block-start: 4.5rem;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-bg-page);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.5;
+  text-align: start;
+  /* a full-width background must not add a sideways scroll */
+  overflow-x: clip;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+}
+
+h1 {
+  font-size: 1.75rem;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+h2 {
+  font-size: 1.25rem;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+h3 {
+  font-size: 1rem;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+a {
+  color: var(--color-accent-solid);
+  text-underline-position: from-font;
+  text-decoration-thickness: from-font;
+}
+
+a:hover {
+  color: var(--color-accent-hover);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.skipLink {
+  position: absolute;
+  inset-block-start: -100%;
+  inset-inline-start: var(--space-4);
+  background-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+  padding: var(--space-2) var(--space-4);
+  border: var(--border-strong);
+  z-index: 100;
+  text-decoration: none;
+  font-weight: 700;
+}
+
+.skipLink:focus {
+  inset-block-start: var(--space-2);
+}
+
+.pageShell {
+  max-width: 64rem;
+  margin-inline: auto;
+  padding-inline: var(--space-4);
+  padding-block: var(--space-6) var(--space-8);
+}
+
+.proseMeasure {
+  max-width: 68ch;
+  text-wrap: pretty;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes stepBlink {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  .activeIndicator {
+    animation: stepBlink 1.2s ease-in-out infinite;
+  }
+}
+
+.noticeBox {
+  border: var(--border-strong);
+  border-color: var(--color-fail-fg);
+  background-color: var(--color-fail-bg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pageStack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.pageHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.buttonLink {
+  display: inline-block;
+  border: var(--border-strong);
+  padding: var(--space-2) var(--space-4);
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+
+.buttonLink:hover {
+  background-color: var(--color-bg-surface);
+  color: var(--color-accent-solid);
+}

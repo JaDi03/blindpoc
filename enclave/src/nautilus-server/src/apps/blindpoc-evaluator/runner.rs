@@ -455,9 +455,13 @@ fn parse_poc_root_and_spec_hash(
     let obj = value
         .as_object()
         .ok_or_else(|| RunnerError("poc must be an object".to_string()))?;
-    if obj.len() != 2 || !obj.contains_key("specHash") || !obj.contains_key("steps") {
+    if obj.len() != 3
+        || !obj.contains_key("specHash")
+        || !obj.contains_key("salt")
+        || !obj.contains_key("steps")
+    {
         return Err(RunnerError(
-            "poc accepts only the fields specHash and steps".to_string(),
+            "poc accepts only the fields specHash, salt and steps".to_string(),
         ));
     }
     let spec_hash_str = obj
@@ -465,6 +469,17 @@ fn parse_poc_root_and_spec_hash(
         .and_then(Value::as_str)
         .ok_or_else(|| RunnerError("poc specHash must be a hex string".to_string()))?;
     let spec_hash = parse_lowercase_spec_hash(spec_hash_str)?;
+    // the salt keeps the public deliverable from confirming a guessed PoC; it is checked, not used
+    let salt_ok = obj.get("salt").and_then(Value::as_str).is_some_and(|salt| {
+        salt.strip_prefix("0x").is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    });
+    if !salt_ok {
+        return Err(RunnerError(
+            "poc salt must be 0x plus 64 lowercase hex chars".to_string(),
+        ));
+    }
     if let Some(expected) = expected_spec_hash {
         if spec_hash != expected {
             return Err(RunnerError(

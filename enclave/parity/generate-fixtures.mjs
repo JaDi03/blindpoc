@@ -19,6 +19,8 @@ import {
   specContractAddresses,
 } from "../../packages/core/src/index.ts";
 
+// fixed so the fixtures are reproducible; real PoCs get a fresh random salt
+const FIXTURE_SALT = `0x${"5a".repeat(32)}`;
 const require = createRequire(new URL("../../packages/core/package.json", import.meta.url));
 const { encodeAbiParameters, encodeFunctionData, parseAbi, parseEther } = require("viem");
 
@@ -311,10 +313,10 @@ for (const suite of suites) {
   const built = buildSpec(suite.spec);
   const cases = [];
   for (const entry of suite.cases) {
-    const result = await runPoc(suite.spec, { specHash: built.specHash, steps: entry.steps });
+    const result = await runPoc(suite.spec, { specHash: built.specHash, salt: FIXTURE_SALT, steps: entry.steps });
     cases.push({
       name: entry.name,
-      poc: { specHash: built.specHash, steps: serializeSteps(entry.steps) },
+      poc: { specHash: built.specHash, salt: FIXTURE_SALT, steps: serializeSteps(entry.steps) },
       expected: serializeResult(result),
     });
   }
@@ -343,18 +345,22 @@ const invalidPocs = [
     name: "create_over_cap",
     poc: { steps: [{ ...ok, to: CREATE_TARGET, data: `0x${"00".repeat(MAX_CREATE_DATA_BYTES + 1)}` }] },
   },
+  { name: "missing_salt", poc: { steps: [ok] }, noSalt: true },
+  { name: "short_salt", poc: { salt: "0x1234", steps: [ok] } },
+  { name: "uppercase_salt", poc: { salt: `0x${"5A".repeat(32)}`, steps: [ok] } },
   { name: "non_object_root", poc: ["steps"] },
   { name: "non_array_steps", poc: { steps: "bad" } },
 ];
 const pocSpecHash = outSuites[0].specHash;
-for (const bad of invalidPocs) {
-  assert.throws(() => parsePoc(bad.poc, names), PocValidationError, `TS parsePoc must reject ${bad.name}`);
-}
+// each invalid PoC is complete except for its one defect, so the check proves that defect
 const serializedInvalidPocs = invalidPocs.map((entry) =>
   entry.poc && typeof entry.poc === "object" && !Array.isArray(entry.poc)
-    ? { name: entry.name, names, poc: { specHash: pocSpecHash, ...entry.poc } }
+    ? { name: entry.name, names, poc: { specHash: pocSpecHash, ...(entry.noSalt ? {} : { salt: FIXTURE_SALT }), ...entry.poc } }
     : { name: entry.name, names, poc: entry.poc },
 );
+for (const bad of serializedInvalidPocs) {
+  assert.throws(() => parsePoc(bad.poc, names), PocValidationError, `TS parsePoc must reject ${bad.name}`);
+}
 
 const baseSpec = JSON.parse(outSuites[1].specJson);
 const invalidSpecs = [

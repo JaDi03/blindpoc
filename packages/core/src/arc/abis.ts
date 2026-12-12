@@ -150,6 +150,13 @@ export const BLIND_EVALUATOR_ABI = [
   },
   {
     type: "function",
+    name: "majorityPayouts",
+    stateMutability: "view",
+    inputs: [{ name: "jobId", type: "uint256" }],
+    outputs: [{ name: "", type: "address[]" }],
+  },
+  {
+    type: "function",
     name: "voteBySig",
     stateMutability: "nonpayable",
     inputs: [
@@ -291,6 +298,41 @@ export const BOUNTY_POOL_ABI = [
     stateMutability: "nonpayable",
     inputs: [],
     outputs: [],
+  },
+  {
+    type: "function",
+    name: "topUpFees",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "poolId", type: "uint256" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "withdraw",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "poolId", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "event",
+    name: "FeesToppedUp",
+    inputs: [
+      { name: "poolId", type: "uint256", indexed: true },
+      { name: "payer", type: "address", indexed: true },
+      { name: "amount", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "Withdrawn",
+    inputs: [
+      { name: "poolId", type: "uint256", indexed: true },
+      { name: "owner", type: "address", indexed: true },
+      { name: "amount", type: "uint256", indexed: false },
+    ],
   },
   {
     type: "event",

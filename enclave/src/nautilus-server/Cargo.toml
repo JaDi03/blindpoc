@@ -33,6 +33,7 @@ regex = { version = "1.5", optional = true }
 sui-sdk-types = { version = "0.1.0", features = ["serde", "hash"], optional = true }
 sui-crypto = { version = "0.1.0", features = ["ed25519"], optional = true }
 seal-sdk = { git = "https://github.com/MystenLabs/seal", rev = "cfb29d2e08ff1ae34bfe8dfb6c2f0849eaf84054", package = "seal-sdk", optional = true }
+seal-crypto = { git = "https://github.com/MystenLabs/seal", rev = "cfb29d2e08ff1ae34bfe8dfb6c2f0849eaf84054", package = "crypto", optional = true }
 revm = { version = "=36.0.0", default-features = false, features = ["std", "optional_no_base_fee", "optional_block_gas_limit", "optional_eip3607", "optional_eip7623", "optional_balance_check"], optional = true }
 
 [features]
@@ -40,4 +41,4 @@ weather-example = []
 twitter-example = ["regex"]
 seal-example = ["sui-crypto", "sui-sdk-types", "seal-sdk"]
 blindpoc-spike = []
-blindpoc-evaluator = ["revm", "sui-crypto", "sui-sdk-types", "seal-sdk"]
+blindpoc-evaluator = ["revm", "sui-crypto", "sui-sdk-types", "seal-sdk", "seal-crypto"]

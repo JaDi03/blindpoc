@@ -1,0 +1,308 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-inline-size: 48rem;
+}
+
+.intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.title {
+  margin: 0;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.panel {
+  border: var(--border-strong);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  background-color: var(--color-bg-page);
+}
+
+.heading {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
+.muted {
+  margin: 0;
+  color: var(--color-text-secondary);
+  max-inline-size: 70ch;
+}
+
+.placeholder {
+  margin: 0;
+  min-block-size: 6rem;
+  color: var(--color-text-secondary);
+}
+
+.notice {
+  margin: 0;
+  padding: var(--space-3);
+  border: var(--border-strong);
+  background-color: var(--color-bg-surface);
+}
+
+.error {
+  margin: 0;
+  color: var(--color-fail-fg);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.label {
+  font-weight: 600;
+}
+
+.input {
+  font: inherit;
+  inline-size: 8rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+.file {
+  max-inline-size: 100%;
+}
+
+.textarea {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  inline-size: 100%;
+  padding: var(--space-3);
+  border: var(--border-strong);
+  resize: vertical;
+}
+
+.primary,
+.secondary {
+  font: inherit;
+  font-weight: 600;
+  padding: var(--space-2) var(--space-4);
+  min-block-size: 2.75rem;
+  border: var(--border-strong);
+  cursor: pointer;
+}
+
+.primary {
+  background-color: var(--color-accent-solid);
+  border-color: var(--color-accent-solid);
+  color: var(--color-accent-fg);
+  align-self: flex-start;
+}
+
+.primary:hover:not(:disabled) {
+  background-color: var(--color-accent-hover);
+}
+
+.secondary {
+  background-color: var(--color-bg-page);
+  color: var(--color-text-primary);
+}
+
+.primary:disabled,
+.secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.primary:focus-visible,
+.secondary:focus-visible,
+.input:focus-visible,
+.textarea:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.facts dt {
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.stages {
+  margin: 0;
+  padding-inline-start: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.stage {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--color-text-secondary);
+}
+
+.stageState {
+  flex-shrink: 0;
+}
+
+.stage_active {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.stage_done {
+  color: var(--color-pass-fg);
+}
+
+.stage_error {
+  color: var(--color-fail-fg);
+  font-weight: 600;
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-subtle);
+}
+
+.step > button {
+  align-self: flex-start;
+}
+
+.stepTitle {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field select {
+  font: inherit;
+  max-inline-size: 100%;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+.wide {
+  font: inherit;
+  inline-size: 100%;
+  max-inline-size: 36rem;
+  padding: var(--space-2);
+  border: var(--border-strong);
+}
+
+/* a file input styled as a button: the label is the button, the input stays reachable by keyboard */
+label.secondary {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+label.secondary:focus-within {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+label.secondary:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.hiddenInput {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.tryResult {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  overflow-x: auto;
+}
+
+.tryBroken {
+  background-color: var(--color-pass-bg);
+  color: var(--color-pass-fg);
+}
+
+.tryKept {
+  background-color: var(--color-fail-bg);
+  color: var(--color-fail-fg);
+}
+
+.tryTable {
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.tryTable th,
+.tryTable td {
+  text-align: start;
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+}
+
+.tryTrace {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 30rem) {
+  .facts {
+    grid-template-columns: 1fr;
+  }
+
+  .stage {
+    flex-direction: column;
+    gap: 0;
+  }
+}

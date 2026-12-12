@@ -1,0 +1,14 @@
+# Public entry of the BlindPoC web: HTTPS with an automatic certificate for BLINDPOC_WEB_DOMAIN.
+{$BLINDPOC_WEB_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy web:3000 {
+		# the only client address the web trusts for its per-client limits; replaces any sent one
+		header_up X-Real-IP {remote_host}
+	}
+}
