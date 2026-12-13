@@ -63,6 +63,17 @@ project get the key to read it.
    PoC, and the host stores it on Walrus through Morse. `/verify?job=N` checks that the attested
    enclave signed it and that it matches what Arc stored. Changing one byte makes the check fail.
 
+## Screens
+
+From the live testnet run of bounty #5 and job 10.
+
+| The project | The researcher |
+|---|---|
+| ![The project sets the payout, bond and fees, then creates the bounty](docs/screens/owner-create-bounty.png) | ![The researcher tries the PoC in the browser, sees it breaks the contract, and submits it](docs/screens/researcher-broken-and-submit.png) |
+| Sets the payout, the bond and the fees, then locks 2.2 USDC on Arc. | Tries the PoC in the browser, sees it breaks the contract, and sends it encrypted. |
+| ![Bounty #5 with its terms and the source code checked against the bytecode](docs/screens/owner-bounty-page.png) | ![My submissions: job 10 confirmed and the bond sent back](docs/screens/researcher-paid.png) |
+| The bounty page shows the terms and every source file checked against the bytecode. | Job 10 is confirmed: paid in USDC, with the bond sent back to the wallet. |
+
 ## Sponsor technology and what each one does here
 
 | Technology | What BlindPoC uses it for | Where in the code |
@@ -147,7 +158,22 @@ Nautilus template. BlindPoC does not use them.
   deployed enclave has not been run yet.
 - **Storage is sponsored.** The site pays for storing each PoC on Walrus during this stage.
 - **Testnet only.** Nautilus itself says it has not been audited, and our contracts have had no
-  external audit.
+  external audit. See [Why testnet](#why-testnet).
+
+## Why testnet
+
+BlindPoC runs on Arc Testnet, Sui Testnet and Walrus Testnet. The contracts and the enclave would
+deploy the same way on mainnet, but two pieces of the stack are not open to us there yet:
+
+- **Seal key servers.** On mainnet, Seal decryption goes through verified commercial key server
+  providers, or the Mysten committee with an Enoki API key
+  ([Seal pricing](https://docs.sui.io/sui-stack/seal/pricing)). Each needs an agreement with the
+  provider.
+- **Morse on Walrus Mainnet.** Morse pins no Seal operator on Walrus Mainnet, because every one
+  there is commercial ([Morse mainnet](https://docs.morsecms.xyz/mainnet.html)).
+
+Moving to mainnet means getting Seal key server access, pointing the configuration at the mainnet
+packages and running an external audit of the contracts first.
 
 ## How it was checked
 
