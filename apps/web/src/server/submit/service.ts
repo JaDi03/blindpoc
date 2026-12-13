@@ -15,6 +15,7 @@ import { SubmitError } from "./errors.ts";
 import { SHARED_CLIENT } from "./http.ts";
 import { Mutex } from "./mutex.ts";
 import { TxTickets } from "./tickets.ts";
+import { WALRUS_HEALTH_UNKNOWN, WALRUS_NOT_STORING, type WalrusHealth } from "../walrus-health.ts";
 import { emptyState, type StoredBlobStep, type SubmitState, type SubmitStateStore } from "./state.ts";
 
 const SUI_ADDRESS_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -92,7 +93,8 @@ export const DEFAULT_SUBMIT_LIMITS: SubmitLimits = {
   ticketTtlMs: 10 * 60_000,
   boxPerMinutePerClient: 10,
   boxPerMinuteTotal: 120,
-  walrusTimeoutMs: 120_000,
+  // a healthy store took 11 to 13 s on testnet, register included
+  walrusTimeoutMs: 45_000,
 };
 
 /** Runs a network read or build; a failure becomes a retryable 503 that spent nothing. */
@@ -140,6 +142,7 @@ export class SubmitService {
   private readonly state: SubmitState;
   // shared with every other Walrus write the sponsor signs: one at a time
   private readonly walrusLock: Mutex;
+  private readonly walrusHealth: WalrusHealth;
 
   constructor(
     chain: SubmitChain,
@@ -147,7 +150,9 @@ export class SubmitService {
     limits: SubmitLimits,
     now: () => number = Date.now,
     walrusLock: Mutex = new Mutex(),
+    walrusHealth: WalrusHealth = WALRUS_HEALTH_UNKNOWN,
   ) {
+    this.walrusHealth = walrusHealth;
     this.chain = chain;
     this.store = store;
     this.limits = limits;
@@ -233,6 +238,11 @@ export class SubmitService {
       throw new SubmitError(409, "already_finalized", "the PocBox is already finalized");
     }
     this.checkCiphertext(ciphertext, boxId);
+    // a blob already uploaded only needs Sui to be bound, so a retry never waits on Walrus
+    const uploaded = this.state.jobs[jobIdText]?.step?.step === "uploaded";
+    if (!uploaded && (await this.walrusHealth.check()) === "not_storing") {
+      throw new SubmitError(503, "walrus_not_storing", `${WALRUS_NOT_STORING}. Your submission is safe on Arc; retry later with the same file`);
+    }
     await this.requireSponsorGas();
 
     return this.walrusLock.run(async () => {
@@ -266,6 +276,9 @@ export class SubmitService {
         if (err instanceof SubmitError) throw err;
         // the operator needs the cause; the researcher only gets the generic retry message
         console.error("walrus store failed:", err instanceof Error ? err.message : "unknown error");
+        if ((await this.walrusHealth.check()) === "not_storing") {
+          throw new SubmitError(503, "walrus_not_storing", `${WALRUS_NOT_STORING}. Your submission is safe on Arc; retry later with the same file`);
+        }
         throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the PoC; retry with the same file");
       }
 

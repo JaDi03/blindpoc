@@ -4,6 +4,7 @@ import { SubmitError } from "./errors.ts";
 import { sponsorWalrusLock } from "../sponsor-lock.ts";
 import { DEFAULT_SUBMIT_LIMITS, SubmitService } from "./service.ts";
 import { FileSubmitStateStore } from "./state.ts";
+import { getWalrusHealth } from "../walrus-health.ts";
 
 let service: Promise<SubmitService> | null = null;
 
@@ -30,7 +31,7 @@ async function create(): Promise<SubmitService> {
       DEFAULT_SUBMIT_LIMITS.dailyPerClient,
       "SUBMIT_DAILY_PER_CLIENT",
     ),
-  }, Date.now, sponsorWalrusLock());
+  }, Date.now, sponsorWalrusLock(), getWalrusHealth(config.env.sui.network));
 }
 
 /** The one submit service of this process, built on first use; a failed start is retried on the next call. */

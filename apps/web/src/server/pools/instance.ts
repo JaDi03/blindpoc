@@ -6,12 +6,14 @@ import { decodeSponsorKey } from "../submit/chain.ts";
 import { SubmitError } from "../submit/errors.ts";
 import { sponsorWalrusLock } from "../sponsor-lock.ts";
 import { resetWalrusOnFailure } from "../walrus-reset.ts";
+import { getWalrusHealth } from "../walrus-health.ts";
 import { DEFAULT_SPEC_PUBLISH_LIMITS, SPEC_BLOB_EPOCHS, SpecPublishService } from "./spec-service.ts";
 import { FileSpecPublishStateStore } from "./state.ts";
 
 // same tip cap as the sponsored submit uploads
 const UPLOAD_RELAY_MAX_TIP_MIST = 10_000_000;
-const UPLOAD_TIMEOUT_MS = 120_000;
+// a healthy store took 11 to 13 s on testnet, register included
+const UPLOAD_TIMEOUT_MS = 45_000;
 
 let service: SpecPublishService | null = null;
 
@@ -64,6 +66,7 @@ function create(): SpecPublishService {
     undefined,
     Date.now,
     sponsorWalrusLock(),
+    getWalrusHealth(env.sui.network),
   );
 }
 

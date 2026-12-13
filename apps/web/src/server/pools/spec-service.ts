@@ -4,6 +4,7 @@ import { SourceBundleError, verifySourceBundle } from "../../lib/source-bundle.t
 import { SubmitError } from "../submit/errors.ts";
 import { SHARED_CLIENT } from "../submit/http.ts";
 import { Mutex } from "../submit/mutex.ts";
+import { WALRUS_HEALTH_UNKNOWN, WALRUS_NOT_STORING, type WalrusHealth } from "../walrus-health.ts";
 
 /** Walrus keeps a blob for at most this many epochs from now (testnet `future_accounting`, 1 day each). */
 export const SPEC_BLOB_EPOCHS = 53;
@@ -93,6 +94,7 @@ export class SpecPublishService {
   private readonly lock = new Mutex();
   // shared with every other Walrus write the sponsor signs
   private readonly walrusLock: Mutex;
+  private readonly walrusHealth: WalrusHealth;
   private sourcesMinute = { minute: -1, total: 0, perClient: new Map<string, number>() };
 
   constructor(
@@ -102,13 +104,21 @@ export class SpecPublishService {
     dryRun: DryRun = dryRunSpec,
     now: () => number = Date.now,
     walrusLock: Mutex = new Mutex(),
+    walrusHealth: WalrusHealth = WALRUS_HEALTH_UNKNOWN,
   ) {
+    this.walrusHealth = walrusHealth;
     this.publisher = publisher;
     this.store = store;
     this.limits = limits;
     this.dryRun = dryRun;
     this.now = now;
     this.walrusLock = walrusLock;
+  }
+
+  private async requireWalrusStoring(): Promise<void> {
+    if ((await this.walrusHealth.check()) === "not_storing") {
+      throw new SubmitError(503, "walrus_not_storing", `${WALRUS_NOT_STORING}; try again later`);
+    }
   }
 
   async publish(body: Record<string, unknown>, client: string): Promise<PublishedSpec> {
@@ -135,6 +145,8 @@ export class SpecPublishService {
       const state = this.today();
       const done = state.published[built.specHash];
       if (done !== undefined) return done;
+      // before the daily count and the dry run: a network that stores nothing costs the owner nothing
+      await this.requireWalrusStoring();
 
       const used = state.perClient[client] ?? 0;
       const overClient = client !== SHARED_CLIENT && used >= this.limits.dailyPerClient;
@@ -158,6 +170,7 @@ export class SpecPublishService {
         ({ blobId } = await this.walrusLock.run(() => this.publisher.publish(built.specBytes)));
       } catch (err) {
         console.error("pool spec upload failed:", err instanceof Error ? err.message : "unknown error");
+        await this.requireWalrusStoring();
         throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the spec; try again in a moment");
       }
       const published: PublishedSpec = {
@@ -225,6 +238,7 @@ export class SpecPublishService {
         ({ blobId } = await this.walrusLock.run(() => this.publisher.publish(new TextEncoder().encode(sourcesJson))));
       } catch (err) {
         console.error("pool sources upload failed:", err instanceof Error ? err.message : "unknown error");
+        await this.requireWalrusStoring();
         throw new SubmitError(503, "walrus_unavailable", "Walrus did not store the source code; try again in a moment");
       }
       const published: PublishedSources = { specHash: built.specHash, blobId, epochs: SPEC_BLOB_EPOCHS };

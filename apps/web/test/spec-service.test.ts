@@ -9,6 +9,8 @@ import { SpecPublishService, type SpecPublisher } from "../src/server/pools/spec
 import { MemorySpecPublishStateStore } from "../src/server/pools/state.ts";
 import { sponsorWalrusLock } from "../src/server/sponsor-lock.ts";
 import { SubmitError } from "../src/server/submit/errors.ts";
+import { Mutex } from "../src/server/submit/mutex.ts";
+import type { WalrusWriteHealth } from "../src/server/walrus-health.ts";
 
 const keccak256Bytes = (bytes: Uint8Array) => keccak256(bytes);
 
@@ -156,6 +158,39 @@ void describe("pool spec publishing", () => {
     await held;
     await publishing;
     assert.equal(walrus.uploads.length, 1);
+  });
+
+  void it("tells the owner Walrus is not storing before counting the attempt or dry-running", async () => {
+    const store = new MemorySpecPublishStateStore();
+    const walrus = fakeWalrus();
+    let dryRuns = 0;
+    const svc = new SpecPublishService(
+      walrus.publisher,
+      store,
+      { dailyTotal: 100, dailyPerClient: 10 },
+      () => { dryRuns += 1; return Promise.resolve(null); },
+      () => Date.parse("2026-12-09T12:00:00Z"),
+      new Mutex(),
+      { check: () => Promise.resolve("not_storing") },
+    );
+    const err = await refusal(svc.publish({ specJson: goodSpec.specJson }, "client-a"));
+    assert.equal(err.status, 503);
+    assert.equal(err.code, "walrus_not_storing");
+    assert.match(err.message, /not storing new files/);
+    assert.equal(dryRuns, 0);
+    assert.equal(walrus.uploads.length, 0);
+    assert.equal(store.load().perClient["client-a"], undefined);
+  });
+
+  void it("names the network on an upload failure only when Walrus stopped storing", async () => {
+    for (const [state, code] of [["not_storing", "walrus_not_storing"], ["storing", "walrus_unavailable"]] as const) {
+      let current: WalrusWriteHealth = "storing";
+      const failing = { publish: () => { current = state; return Promise.reject(new Error("relay down")); } };
+      const svc = new SpecPublishService(failing, new MemorySpecPublishStateStore(), { dailyTotal: 100, dailyPerClient: 10 }, undefined,
+        () => Date.parse("2026-12-09T12:00:00Z"), new Mutex(), { check: () => Promise.resolve(current) });
+      const err = await refusal(svc.publish({ specJson: goodSpec.specJson }, "client-a"));
+      assert.equal(err.code, code);
+    }
   });
 
   void it("reports Walrus being down as retryable and keeps the attempt counted", async () => {
