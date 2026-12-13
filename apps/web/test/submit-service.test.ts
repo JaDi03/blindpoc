@@ -17,6 +17,8 @@ import {
   type SubmittedJob,
 } from "../src/server/submit/service.ts";
 import { MemorySubmitStateStore, type StoredBlobStep } from "../src/server/submit/state.ts";
+import { Mutex } from "../src/server/submit/mutex.ts";
+import type { WalrusHealth, WalrusWriteHealth } from "../src/server/walrus-health.ts";
 
 const PACKAGE = normalizeSuiAddress("0xb0c5");
 const ENCLAVE = normalizeSuiAddress("0xe1c1a5e");
@@ -334,6 +336,51 @@ void describe("sponsored submit service", () => {
     chain.job = { submitted: false, boxId: null };
     await rejectsWith(service.prepareBlob(await blobBody(key, sealCiphertext())), 409, "job_not_submitted");
     assert.equal(chain.storeCalls.length, 0);
+  });
+
+  void it("tells the researcher Walrus is not storing before the sponsor registers anything", async () => {
+    const key = Ed25519Keypair.generate();
+    const chain = new FakeChain(key.toSuiAddress());
+    const health: WalrusHealth = { check: () => Promise.resolve("not_storing") };
+    const service = new SubmitService(chain, new MemorySubmitStateStore(), DEFAULT_SUBMIT_LIMITS, Date.now, new Mutex(), health);
+    await rejectsWith(service.prepareBlob(await blobBody(key, sealCiphertext())), 503, "walrus_not_storing");
+    assert.equal(chain.storeCalls.length, 0);
+    assert.equal(chain.registrations, 0);
+  });
+
+  void it("names the network only when Walrus really stopped storing during the upload", async () => {
+    for (const [state, code] of [["not_storing", "walrus_not_storing"], ["storing", "walrus_unavailable"], ["unknown", "walrus_unavailable"]] as const) {
+      const key = Ed25519Keypair.generate();
+      const chain = new FakeChain(key.toSuiAddress());
+      chain.walrusFailAfterRegister = true;
+      // storing before the upload; `state` once the upload has failed
+      let checks = 0;
+      const service = new SubmitService(chain, new MemorySubmitStateStore(), DEFAULT_SUBMIT_LIMITS, Date.now, new Mutex(), {
+        check: () => Promise.resolve<WalrusWriteHealth>((checks += 1) === 1 ? "storing" : state),
+      });
+      await rejectsWith(service.prepareBlob(await blobBody(key, sealCiphertext())), 503, code);
+      assert.equal(chain.registrations, 1);
+    }
+  });
+
+  void it("lets a researcher whose blob is already uploaded bind it while Walrus is down", async () => {
+    const key = Ed25519Keypair.generate();
+    const chain = new FakeChain(key.toSuiAddress());
+    let health: WalrusWriteHealth = "storing";
+    const service = new SubmitService(chain, new MemorySubmitStateStore(), DEFAULT_SUBMIT_LIMITS, Date.now, new Mutex(), {
+      check: () => Promise.resolve(health),
+    });
+    const ciphertext = sealCiphertext();
+    await service.prepareBlob(await blobBody(key, ciphertext));
+    // the finalize was refused and the browser asks again, now with Walrus not storing
+    health = "not_storing";
+    const again = await service.prepareBlob(await blobBody(key, ciphertext));
+    assert.equal(typeof again.txBytes, "string");
+    assert.equal(chain.registrations, 1);
+  });
+
+  void it("waits at most 45 s for Walrus, about 3.5 times a healthy store", () => {
+    assert.equal(DEFAULT_SUBMIT_LIMITS.walrusTimeoutMs, 45_000);
   });
 
   void it("pays one blob per job: a retry resumes, a finalized job is refused", async () => {

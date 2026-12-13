@@ -22,6 +22,7 @@ import {
 } from "../../../lib/source-bundle.ts";
 import type { SubmitErrorResponse } from "../../../lib/submit-protocol.ts";
 import { ARC_CHAIN, wagmiConfig } from "../../../lib/wagmi-config.ts";
+import { walrusNotStoringReason } from "../../../lib/walrus-status.ts";
 import type { PublicArcAddresses } from "../../../server/chain/instance.ts";
 import { MAX_JOB_HOURS, MAX_POOL_DAYS, checkTerms, createdPoolId, type TermsField, type TermsInput } from "./pool-terms.ts";
 import {
@@ -342,6 +343,8 @@ function Form({ arc, decimals }: NewPoolProps) {
     const t = terms.terms;
     setError(null);
     try {
+      const notStoring = await walrusNotStoringReason();
+      if (notStoring !== null) throw new ActionError(`${notStoring}. Try again later.`);
       let sui = suiAddresses.current.get(signer.toLowerCase());
       if (sui === undefined) {
         setBusy("key");

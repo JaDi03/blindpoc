@@ -4,6 +4,7 @@ import { SPEC_STATUS } from "../../lib/spec-status.ts";
 import { chainViews } from "../../server/chain/instance.ts";
 import type { PocFormCode } from "./PocForm.tsx";
 import { SubmitClient } from "./SubmitClient.tsx";
+import { WalrusNotice } from "../../components/WalrusNotice.tsx";
 
 export const metadata: Metadata = {
   title: "Submit a PoC · BlindPoC",
@@ -60,6 +61,9 @@ export default async function SubmitPage({ searchParams }: SubmitPageProps) {
   const pool = params.pool !== undefined && /^[1-9][0-9]{0,18}$/.test(params.pool) ? params.pool : null;
   const { rules, code, rulesProblem } = await bountyFiles(pool);
   return (
-    <SubmitClient key={pool ?? "latest"} initialPoolId={pool} rules={rules} code={code} rulesProblem={rulesProblem} />
+    <div className="pageStack">
+      <WalrusNotice />
+      <SubmitClient key={pool ?? "latest"} initialPoolId={pool} rules={rules} code={code} rulesProblem={rulesProblem} />
+    </div>
   );
 }

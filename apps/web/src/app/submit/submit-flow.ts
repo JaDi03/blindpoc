@@ -28,6 +28,7 @@ import {
 import { pinnedChain } from "../../config/pinned-chain.ts";
 import { pocBoxProblem } from "./box-check.ts";
 import { ARC_CHAIN } from "../../lib/wagmi-config.ts";
+import { walrusNotStoringReason } from "../../lib/walrus-status.ts";
 
 const SEAL_NONCE_BYTES = 16;
 const DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
@@ -248,6 +249,9 @@ export class SubmitSession {
     }
 
     if (this.state.jobId === undefined) {
+      // before the box and the bond: a network that stores nothing must not cost the researcher
+      const notStoring = await walrusNotStoringReason();
+      if (notStoring !== null) throw new SubmitFlowError(`${notStoring}. Try again later.`, true);
       const pool = await readPool(this.config, arc, this.poolId, account);
       if (pool.closedReason !== null) throw new SubmitFlowError(pool.closedReason, false);
       const built = buildPoc(pool.specHash, this.steps);
