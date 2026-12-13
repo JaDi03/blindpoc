@@ -21,6 +21,7 @@ Bug bounties where nobody reads the exploit before it is paid, and the project c
 pay an exploit that breaks its contract.
 
 - Live site (Arc Testnet): https://blindpoc.wipdev.xyz
+- Demo video (2 min): https://x.com/_Ja_V1/status/2131952968878502235
 - Check a real verdict, no wallet needed: [job 10, paid](https://blindpoc.wipdev.xyz/verify?job=10)
   and [job 9, rejected](https://blindpoc.wipdev.xyz/verify?job=9)
 - Built for the Arc + Walrus Challenge.
@@ -62,6 +63,17 @@ project get the key to read it.
 7. **Anyone checks the verdict.** The enclave signs a public record of the verdict, without the
    PoC, and the host stores it on Walrus through Morse. `/verify?job=N` checks that the attested
    enclave signed it and that it matches what Arc stored. Changing one byte makes the check fail.
+
+## Screens
+
+From the live testnet run of bounty #5 and job 10.
+
+| The project | The researcher |
+|---|---|
+| ![The project sets the payout, bond and fees, then creates the bounty](docs/screens/owner-create-bounty.png) | ![The researcher tries the PoC in the browser, sees it breaks the contract, and submits it](docs/screens/researcher-broken-and-submit.png) |
+| Sets the payout, the bond and the fees, then locks 2.2 USDC on Arc. | Tries the PoC in the browser, sees it breaks the contract, and sends it encrypted. |
+| ![Bounty #5 with its terms and the source code checked against the bytecode](docs/screens/owner-bounty-page.png) | ![My submissions: job 10 confirmed and the bond sent back](docs/screens/researcher-paid.png) |
+| The bounty page shows the terms and every source file checked against the bytecode. | Job 10 is confirmed: paid in USDC, with the bond sent back to the wallet. |
 
 ## Sponsor technology and what each one does here
 
@@ -147,7 +159,22 @@ Nautilus template. BlindPoC does not use them.
   deployed enclave has not been run yet.
 - **Storage is sponsored.** The site pays for storing each PoC on Walrus during this stage.
 - **Testnet only.** Nautilus itself says it has not been audited, and our contracts have had no
-  external audit.
+  external audit. See [Why testnet](#why-testnet).
+
+## Why testnet
+
+BlindPoC runs on Arc Testnet, Sui Testnet and Walrus Testnet. The contracts and the enclave would
+deploy the same way on mainnet, but two pieces of the stack are not open to us there yet:
+
+- **Seal key servers.** On mainnet, Seal decryption goes through verified commercial key server
+  providers, or the Mysten committee with an Enoki API key
+  ([Seal pricing](https://docs.sui.io/sui-stack/seal/pricing)). Each needs an agreement with the
+  provider.
+- **Morse on Walrus Mainnet.** Morse pins no Seal operator on Walrus Mainnet, because every one
+  there is commercial ([Morse mainnet](https://docs.morsecms.xyz/mainnet.html)).
+
+Moving to mainnet means getting Seal key server access, pointing the configuration at the mainnet
+packages and running an external audit of the contracts first.
 
 ## How it was checked
 
@@ -156,7 +183,7 @@ Counted on 2026-12-12, all passing:
 - Arc contracts: 95 Foundry tests, including fuzz tests (1,000 runs) and invariant tests
   (500 runs of 100 calls).
 - Sui Move packages: 30 tests (`blindpoc_poc` 24, `blindpoc_spike` 3, `enclave` 3).
-- `packages/core`: 63 tests. `packages/evaluator-host`: 73 tests. `apps/web`: 175 tests.
+- `packages/core`: 63 tests. `packages/evaluator-host`: 73 tests. `apps/web`: 191 tests.
 - Enclave (Rust): 35 tests, plus parity fixtures shared with `packages/core`
   ([`enclave/parity`](enclave/parity)), so the browser and the enclave judge a PoC the same way.
 - End to end with real wallets on Arc Testnet: jobs 8, 9 and 10 above.
