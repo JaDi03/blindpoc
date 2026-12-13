@@ -21,6 +21,7 @@ Bug bounties where nobody reads the exploit before it is paid, and the project c
 pay an exploit that breaks its contract.
 
 - Live site (Arc Testnet): https://blindpoc.wipdev.xyz
+- Demo video (2 min): https://x.com/_Ja_V1/status/2131952968878502235
 - Check a real verdict, no wallet needed: [job 10, paid](https://blindpoc.wipdev.xyz/verify?job=10)
   and [job 9, rejected](https://blindpoc.wipdev.xyz/verify?job=9)
 - Built for the Arc + Walrus Challenge.
@@ -182,7 +183,7 @@ Counted on 2026-12-12, all passing:
 - Arc contracts: 95 Foundry tests, including fuzz tests (1,000 runs) and invariant tests
   (500 runs of 100 calls).
 - Sui Move packages: 30 tests (`blindpoc_poc` 24, `blindpoc_spike` 3, `enclave` 3).
-- `packages/core`: 63 tests. `packages/evaluator-host`: 73 tests. `apps/web`: 175 tests.
+- `packages/core`: 63 tests. `packages/evaluator-host`: 73 tests. `apps/web`: 191 tests.
 - Enclave (Rust): 35 tests, plus parity fixtures shared with `packages/core`
   ([`enclave/parity`](enclave/parity)), so the browser and the enclave judge a PoC the same way.
 - End to end with real wallets on Arc Testnet: jobs 8, 9 and 10 above.
